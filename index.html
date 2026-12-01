@@ -446,6 +446,7 @@
         let reportSelectedMonth = new Date().toISOString().slice(0, 7);
         let attMonthlyTab = 'STUDENT';
         let attMonthlyRoomFilter = 'ALL';
+        let studentIdSnapshotBeforeShift = null;
 
         // Camera & Photo States
         let currentCapturedPhoto = '';
@@ -1463,6 +1464,11 @@
                         </select>
                     </div>
                     <div class="flex flex-wrap gap-2">
+                        ${studentIdSnapshotBeforeShift ? `
+                            <button onclick="undoStudentIdShift()" class="px-3.5 py-2 bg-amber-100 text-amber-800 hover:bg-amber-200 border border-amber-300 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs">
+                                <i class="fas fa-undo"></i> Undo រំកិល ID
+                            </button>
+                        ` : ''}
                         <button onclick="openRenumberStudentIdsModal()" class="px-3.5 py-2 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-xl text-sm font-semibold transition flex items-center gap-1.5 shadow-xs">
                             <i class="fas fa-sort-numeric-down"></i> តម្រៀបលេខរៀង ID ឡើងវិញ
                         </button>
@@ -1597,6 +1603,13 @@
         }
 
         function executeRenumberStudentIds() {
+            studentIdSnapshotBeforeShift = {
+                students: JSON.parse(JSON.stringify(db.students || [])),
+                attendance: JSON.parse(JSON.stringify(db.attendance || [])),
+                grades: JSON.parse(JSON.stringify(db.grades || [])),
+                borrowRecords: JSON.parse(JSON.stringify(db.borrowRecords || [])),
+                description: 'តម្រៀបលេខរៀង ID សិស្សឡើងវិញ'
+            };
             const currentYear = db.settings.currentYear;
             const yearStudents = (db.students || [])
                 .filter(s => s && s.year === currentYear)
@@ -1631,6 +1644,7 @@
             currentCapturedPhoto = s?.photo || '';
             const availableClasses = db.classes.filter(c => (!c.year || c.year === db.settings.currentYear) && isItemInActiveLevel(c));
             const uniqueGrades = [...new Set([...getLevelGradesList(activeLvl), ...availableClasses.map(c => c.grade)])];
+            const totalStudentsCount = (db.students || []).length;
             
             openModal(s ? 'កែប្រែព័ត៌មានសិស្ស' : `បញ្ចូលព័ត៌មានសិស្សថ្មី (${activeLvl === 'PRIMARY' ? 'បឋមសិក្សា' : 'មធ្យមសិក្សា'})`, `
                 <form id="studentForm" class="space-y-4">
@@ -1677,9 +1691,13 @@
                             ${!s ? `
                                 <label class="mt-2 flex items-start gap-2 text-[11px] text-indigo-800 bg-indigo-50/80 border border-indigo-200 p-2 rounded-xl cursor-pointer">
                                     <input type="checkbox" id="stuShiftForward" class="mt-0.5 rounded text-indigo-600">
-                                    <span><strong>ជ្រែក និងរំកិល ID ទៅមុខ៖</strong> បើអត្តលេខនេះមានរួចហើយ ឱ្យសិស្សចាប់ពីលេខនេះទៅមុខរំកិលបន្ថែម +1 ស្វ័យប្រវត្តិ (ឧ. ជ្រែក STU0006 ➔ STU0006..STU0020 រំកិលទៅ STU0007..STU0021)</span>
+                                    <span><strong>Smart Auto Shift (+1):</strong> បើជ្រែកលេខថ្មី ឬកែអត្តលេខសិស្ស (គាំទ្រសិស្ស ${Math.max(30, totalStudentsCount)} នាក់ និងច្រើនជាងនេះ) ប្រព័ន្ធនឹងរំកិល ID ដែលមានលេខចាប់ពីលេខគោលដៅឡើងទៅ +1 ស្វ័យប្រវត្តិ (ឧ. STU0003..STU0030 ➔ STU0004..STU0031)។</span>
                                 </label>
-                            ` : ''}
+                            ` : `
+                                <p class="mt-1.5 text-[11px] text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1.5 rounded-xl">
+                                    💡 ប្រសិនបើកែអត្តលេខទៅលេខដែលមានរួចហើយ (ឧ. ពី <strong>STU0009</strong> ទៅ <strong>STU0003</strong>) ប្រព័ន្ធនឹងបង្ហាញផ្ទាំងបញ្ជាក់ដើម្បីរំកិល ID ដោយស្វ័យប្រវត្តិ។
+                                </p>
+                            `}
                         </div>
                         <div>
                             <label class="block text-xs font-semibold text-slate-600 mb-1">ឆ្នាំសិក្សា</label>
@@ -1746,49 +1764,10 @@
             document.getElementById('studentForm').onsubmit = (e) => {
                 e.preventDefault();
                 const enteredId = document.getElementById('stuId').value.trim();
-                const shouldShiftForward = !s && Boolean(document.getElementById('stuShiftForward')?.checked);
+                const shouldShiftForwardCheckbox = !s && Boolean(document.getElementById('stuShiftForward')?.checked);
 
-                if (shouldShiftForward) {
-                    // ទាញយកលេខកន្ទុយ (ឧ. 0006 ពី STU0006) ដើម្បីរំកិលសិស្សដែលមានលេខ >= លេខនេះឡើង +1
-                    const prefixMatch = enteredId.match(/^(.*?)(\d+)$/);
-                    const prefix = prefixMatch ? prefixMatch[1] : 'STU';
-                    const startNum = prefixMatch ? parseInt(prefixMatch[2], 10) : null;
-                    const padLen = prefixMatch ? prefixMatch[2].length : 4;
-
-                    if (startNum !== null && !isNaN(startNum)) {
-                        const idMap = {};
-                        // តម្រៀបពីលេខធំទៅលេខតូច ដើម្បីកុំឱ្យរំកិលជាន់គ្នា
-                        const toShift = (db.students || [])
-                            .map(stu => {
-                                const m = stu && stu.id ? String(stu.id).match(/^(.*?)(\d+)$/) : null;
-                                return { stu, num: m ? parseInt(m[2], 10) : null, pfx: m ? m[1] : '', pLen: m ? m[2].length : padLen };
-                            })
-                            .filter(item => item.num !== null && item.num >= startNum)
-                            .sort((a, b) => b.num - a.num);
-
-                        toShift.forEach(item => {
-                            const oldId = item.stu.id;
-                            const newId = `${item.pfx || prefix}${String(item.num + 1).padStart(item.pLen, '0')}`;
-                            idMap[oldId] = newId;
-                            item.stu.id = newId;
-                        });
-
-                        // ធ្វើបច្ចុប្បន្នភាព ID ក្នុងវត្តមាន ពិន្ទុ និងបណ្ណាល័យ ឱ្យត្រូវតាមអត្តលេខថ្មី
-                        if (Object.keys(idMap).length > 0) {
-                            (db.attendance || []).forEach(a => { if (a?.targetType === 'Student' && idMap[a.targetId]) a.targetId = idMap[a.targetId]; });
-                            (db.grades || []).forEach(g => { if (g && idMap[g.studentId]) g.studentId = idMap[g.studentId]; });
-                            (db.borrowRecords || []).forEach(b => { if (b && idMap[b.studentId]) b.studentId = idMap[b.studentId]; });
-                        }
-                    }
-                }
-
-                const duplicateStu = db.students.find(x => x.id.toLowerCase() === enteredId.toLowerCase() && (!s || x.id !== s.id));
-                if (duplicateStu) {
-                    showToast(`⛔ អត្តលេខ "${enteredId}" មានរួចហើយ (${duplicateStu.nameKh})! សូមធីក "ជ្រែក និងរំកិល ID ទៅមុខ" បើចង់រំកិលលេខ។`, 'error');
-                    return;
-                }
-                const data = {
-                    id: enteredId,
+                const collectStudentFormData = (targetId) => ({
+                    id: targetId,
                     level: activeLvl,
                     nameKh: document.getElementById('stuNameKh').value,
                     nameEn: document.getElementById('stuNameEn').value,
@@ -1803,8 +1782,38 @@
                     feePaid: Number(document.getElementById('stuFeePaid').value),
                     photo: currentCapturedPhoto,
                     history: s ? s.history : [`${db.settings.currentYear}: ចុះឈ្មោះចូលរៀនថ្នាក់ ${document.getElementById('stuRoom').value}`]
-                };
+                });
 
+                const conflictingStudent = (db.students || []).find(
+                    x => x && String(x.id).toLowerCase() === enteredId.toLowerCase() && (!s || x.id !== s.id)
+                );
+                const isEditingToExistingId = Boolean(s && s.id.toLowerCase() !== enteredId.toLowerCase() && conflictingStudent);
+
+                if (shouldShiftForwardCheckbox || isEditingToExistingId) {
+                    const plan = buildSmartIdShiftPlan({
+                        enteredId,
+                        editingStudentId: s ? s.id : null,
+                        forceShiftFromTarget: shouldShiftForwardCheckbox || isEditingToExistingId
+                    });
+                    if (!plan || plan.error) {
+                        showToast(plan?.error || 'មិនអាចរំកិលអត្តលេខបានទេ!', 'error');
+                        return;
+                    }
+                    openSmartIdShiftConfirmModal({
+                        plan,
+                        editingStudent: s,
+                        enteredId,
+                        newFormData: collectStudentFormData(enteredId)
+                    });
+                    return;
+                }
+
+                if (conflictingStudent) {
+                    showToast(`⛔ អត្តលេខ "${enteredId}" មានរួចហើយ (${conflictingStudent.nameKh})! មិនអនុញ្ញាតឱ្យមាន Student ID ស្ទួនទេ។`, 'error');
+                    return;
+                }
+
+                const data = collectStudentFormData(enteredId);
                 if (s) {
                     const idx = db.students.findIndex(x => x.id === s.id);
                     db.students[idx] = { ...s, ...data };
@@ -1812,11 +1821,188 @@
                     showToast('បានកែប្រែព័ត៌មានសិស្សជោគជ័យ!', 'success');
                 } else {
                     db.students.push(data);
-                    logAudit(shouldShiftForward ? 'ជ្រែកសិស្សថ្មី និងរំកិល ID' : 'បន្ថែមសិស្សថ្មី', `${data.nameKh} (${data.id})`);
-                    showToast(shouldShiftForward ? `បានជ្រែក ${data.id} និងរំកិលអត្តលេខបន្ទាប់ជោគជ័យ!` : 'បានបញ្ចូលសិស្សថ្មីជោគជ័យ!', 'success');
+                    logAudit('បន្ថែមសិស្សថ្មី', `${data.nameKh} (${data.id})`);
+                    showToast('បានបញ្ចូលសិស្សថ្មីជោគជ័យ!', 'success');
                 }
                 saveDB(); closeModal(); renderStudents(document.getElementById('mainContent'));
             };
+        }
+
+        function buildSmartIdShiftPlan({ enteredId, editingStudentId = null, forceShiftFromTarget = false }) {
+            const prefixMatch = String(enteredId || '').trim().match(/^(.*?)(\d+)$/);
+            if (!prefixMatch) {
+                return { error: 'សូមបញ្ចូលអត្តលេខដែលមានលេខបញ្ចប់ (ឧ. STU0003)!' };
+            }
+            const prefix = prefixMatch[1] || 'STU';
+            const targetNum = parseInt(prefixMatch[2], 10);
+            const padLen = Math.max(4, prefixMatch[2].length);
+
+            const parsedStudents = (db.students || []).map(stu => {
+                const m = stu && stu.id ? String(stu.id).match(/^(.*?)(\d+)$/) : null;
+                return {
+                    stu,
+                    num: m ? parseInt(m[2], 10) : null,
+                    pfx: m ? m[1] : prefix,
+                    pLen: m ? Math.max(padLen, m[2].length) : padLen
+                };
+            });
+
+            const shifts = [];
+            if (editingStudentId) {
+                const editingItem = parsedStudents.find(x => x.stu.id === editingStudentId);
+                const oldNum = editingItem?.num;
+                const targetsToShift = parsedStudents
+                    .filter(item => {
+                        if (item.stu.id === editingStudentId || item.num === null) return false;
+                        if (oldNum !== null && targetNum < oldNum) {
+                            return item.num >= targetNum && item.num < oldNum;
+                        }
+                        if (oldNum !== null && targetNum > oldNum) {
+                            return item.num > oldNum && item.num <= targetNum;
+                        }
+                        return forceShiftFromTarget && item.num >= targetNum;
+                    })
+                    .sort((a, b) => (oldNum !== null && targetNum < oldNum) ? (b.num - a.num) : (a.num - b.num));
+
+                targetsToShift.forEach(item => {
+                    const delta = (oldNum !== null && targetNum < oldNum) ? 1 : -1;
+                    const nextNum = item.num + delta;
+                    const newId = `${item.pfx || prefix}${String(nextNum).padStart(item.pLen, '0')}`;
+                    if (newId !== item.stu.id) {
+                        shifts.push({ student: item.stu, oldId: item.stu.id, newId });
+                    }
+                });
+            } else {
+                const targetsToShift = parsedStudents
+                    .filter(item => item.num !== null && item.num >= targetNum)
+                    .sort((a, b) => b.num - a.num);
+
+                targetsToShift.forEach(item => {
+                    const newId = `${item.pfx || prefix}${String(item.num + 1).padStart(item.pLen, '0')}`;
+                    if (newId !== item.stu.id) {
+                        shifts.push({ student: item.stu, oldId: item.stu.id, newId });
+                    }
+                });
+            }
+
+            return { prefix, targetNum, padLen, shifts };
+        }
+
+        function openSmartIdShiftConfirmModal({ plan, editingStudent, enteredId, newFormData }) {
+            openModal('បញ្ជាក់ការរំកិលអត្តលេខសិស្ស (Smart Auto Shift)', `
+                <div class="space-y-4 text-xs">
+                    <div class="p-3.5 bg-amber-50 border border-amber-200 rounded-2xl text-amber-900 space-y-1">
+                        <p class="font-bold text-sm">⚠️ សូមបញ្ជាក់មុនពេលអនុវត្តការរំកិល ID</p>
+                        <p>ប្រព័ន្ធនឹងកំណត់ ID <strong>${enteredId}</strong> ទៅឱ្យ <strong>${newFormData.nameKh}</strong> ព្រមទាំងរំកិលអត្តលេខសិស្សចំនួន <strong>${plan.shifts.length} នាក់</strong> ដោយរក្សាឈ្មោះ រូបថត ភេទ ថ្នាក់ ក្រុម ថ្លៃសិក្សា និងទិន្នន័យទាំងអស់នៅជាមួយម្ចាស់ដើម។</p>
+                    </div>
+                    <div class="max-h-52 overflow-y-auto border rounded-xl">
+                        <table class="w-full text-left">
+                            <thead class="bg-slate-50 border-b sticky top-0">
+                                <tr><th class="py-2 px-3">ឈ្មោះសិស្ស</th><th class="py-2 px-3">ថ្នាក់</th><th class="py-2 px-3">ID ចាស់</th><th class="py-2 px-3">ID ថ្មី</th></tr>
+                            </thead>
+                            <tbody class="divide-y">
+                                ${plan.shifts.length === 0
+                                    ? `<tr><td colspan="4" class="py-4 text-center text-slate-400">គ្មានសិស្សត្រូវរំកិលទេ</td></tr>`
+                                    : plan.shifts.map(sh => `
+                                        <tr>
+                                            <td class="py-2 px-3 font-bold">${sh.student.nameKh}</td>
+                                            <td class="py-2 px-3">${sh.student.room || '-'}</td>
+                                            <td class="py-2 px-3 font-mono text-slate-500">${sh.oldId}</td>
+                                            <td class="py-2 px-3 font-mono font-bold text-emerald-700">➔ ${sh.newId}</td>
+                                        </tr>
+                                    `).join('')
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="flex justify-end gap-2 pt-2 border-t">
+                        <button type="button" onclick="closeModal()" class="px-4 py-2 bg-slate-100 rounded-xl font-semibold">បោះបង់</button>
+                        <button type="button" id="btnConfirmSmartShift" class="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shadow-md">
+                            ✅ យល់ព្រមរំកិល និងរក្សាទុក
+                        </button>
+                    </div>
+                </div>
+            `);
+
+            document.getElementById('btnConfirmSmartShift').onclick = () => {
+                applySmartIdShiftAndSave({ plan, editingStudent, newFormData });
+            };
+        }
+
+        function applySmartIdShiftAndSave({ plan, editingStudent, newFormData }) {
+            studentIdSnapshotBeforeShift = {
+                students: JSON.parse(JSON.stringify(db.students || [])),
+                attendance: JSON.parse(JSON.stringify(db.attendance || [])),
+                grades: JSON.parse(JSON.stringify(db.grades || [])),
+                borrowRecords: JSON.parse(JSON.stringify(db.borrowRecords || [])),
+                description: editingStudent
+                    ? `កែ ID ${editingStudent.nameKh} (${editingStudent.id} ➔ ${newFormData.id})`
+                    : `ជ្រែកសិស្សថ្មី ${newFormData.nameKh} (${newFormData.id})`
+            };
+
+            const idMap = {};
+            if (editingStudent && editingStudent.id !== newFormData.id) {
+                idMap[editingStudent.id] = newFormData.id;
+            }
+            (plan.shifts || []).forEach(sh => {
+                idMap[sh.oldId] = sh.newId;
+                sh.student.id = sh.newId;
+            });
+
+            if (editingStudent) {
+                const idx = db.students.findIndex(x => x.id === editingStudent.id);
+                if (idx !== -1) {
+                    db.students[idx] = { ...editingStudent, ...newFormData, id: newFormData.id };
+                }
+            } else {
+                db.students.push(newFormData);
+            }
+
+            // ការពារមិនឱ្យមាន Student ID ស្ទួនជាដាច់ខាត
+            const seenIds = new Set();
+            for (const stu of db.students) {
+                const key = String(stu.id || '').toLowerCase();
+                if (seenIds.has(key)) {
+                    undoStudentIdShift(true);
+                    showToast(`⛔ រកឃើញ ID ស្ទួន "${stu.id}"! ប្រព័ន្ធបានស្តារទិន្នន័យដើមវិញដោយសុវត្ថិភាព។`, 'error');
+                    return;
+                }
+                seenIds.add(key);
+            }
+
+            if (Object.keys(idMap).length > 0) {
+                (db.attendance || []).forEach(a => {
+                    if (a?.targetType === 'Student' && idMap[a.targetId]) a.targetId = idMap[a.targetId];
+                });
+                (db.grades || []).forEach(g => {
+                    if (g && idMap[g.studentId]) g.studentId = idMap[g.studentId];
+                });
+                (db.borrowRecords || []).forEach(b => {
+                    if (b && idMap[b.studentId]) b.studentId = idMap[b.studentId];
+                });
+            }
+
+            logAudit('Smart Student ID Insert & Auto Shift', `${newFormData.nameKh} (${newFormData.id}) - រំកិល ${plan.shifts.length} នាក់`);
+            saveDB();
+            closeModal();
+            renderStudents(document.getElementById('mainContent'));
+            showToast(`✅ បានរំកិល ID ចំនួន ${plan.shifts.length} នាក់ដោយសុវត្ថិភាព! (មានប៊ូតុង Undo)`, 'success');
+        }
+
+        function undoStudentIdShift(silent = false) {
+            if (!studentIdSnapshotBeforeShift) {
+                if (!silent) showToast('មិនមានប្រវត្តិរំកិល ID សម្រាប់ Undo ទេ!', 'warning');
+                return;
+            }
+            db.students = studentIdSnapshotBeforeShift.students;
+            db.attendance = studentIdSnapshotBeforeShift.attendance;
+            db.grades = studentIdSnapshotBeforeShift.grades;
+            db.borrowRecords = studentIdSnapshotBeforeShift.borrowRecords;
+            const desc = studentIdSnapshotBeforeShift.description;
+            studentIdSnapshotBeforeShift = null;
+            saveDB();
+            renderStudents(document.getElementById('mainContent'));
+            if (!silent) showToast(`↩️ បាន Undo (${desc}) និងស្តារទិន្នន័យដើមវិញជោគជ័យ!`, 'info');
         }
 
         function syncStudentGradeFromRoom(roomName) {
