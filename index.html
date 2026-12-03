@@ -2943,7 +2943,7 @@
                     if (currentTab === 'attendance' && !isQrCameraUserDisabled && !html5QrScanner) {
                         startLiveQrScanner();
                     }
-                }, 150);
+                }, 200);
             }
         }
 
@@ -2962,13 +2962,16 @@
 
         function switchQrScannerCamera(newFacing) {
             qrScannerFacingMode = newFacing;
+            isQrCameraUserDisabled = false;
             if (html5QrScanner) {
                 stopLiveQrScanner(false);
-                setTimeout(() => startLiveQrScanner(), 250);
+                setTimeout(() => startLiveQrScanner(), 300);
+            } else {
+                startLiveQrScanner();
             }
         }
 
-        function syncQrCameraUiState(isOpen) {
+        function syncQrCameraUiState(isOpen, statusMessage = '') {
             const placeholder = document.getElementById('qrCameraClosedPlaceholder');
             const btn = document.getElementById('btnToggleQrCam');
             const statusLbl = document.getElementById('qrCamStatusLabel');
@@ -2983,71 +2986,119 @@
                     : 'px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs';
             }
             if (statusLbl) {
-                statusLbl.innerText = isOpen ? '🟢 កាមេរ៉ាបើកស្វ័យប្រវត្តិ (ស្កេនបន្តបន្ទាប់គ្នា)' : '🔴 កាមេរ៉ាត្រូវបានបិទ';
+                statusLbl.innerText = statusMessage || (isOpen ? '🟢 កាមេរ៉ាបើកស្វ័យប្រវត្តិ (ស្កេនបន្តបន្ទាប់គ្នា)' : '🔴 កាមេរ៉ាត្រូវបានបិទ');
                 statusLbl.className = `text-[11px] text-center ${isOpen ? 'text-emerald-600' : 'text-slate-500'} font-medium`;
             }
         }
 
-        function startLiveQrScanner() {
+        async function waitForHtml5QrcodeReady(maxWaitMs = 2000) {
+            const start = Date.now();
+            while (typeof Html5Qrcode === 'undefined' && (Date.now() - start) < maxWaitMs) {
+                await new Promise(r => setTimeout(r, 100));
+            }
+            return typeof Html5Qrcode !== 'undefined';
+        }
+
+        async function startLiveQrScanner() {
             const viewport = document.getElementById('qrReaderViewport');
-            if (!viewport || typeof Html5Qrcode === 'undefined' || html5QrScanner) return;
+            if (!viewport) return;
+            if (html5QrScanner) {
+                syncQrCameraUiState(true);
+                return;
+            }
 
-            syncQrCameraUiState(true);
+            syncQrCameraUiState(true, '⏳ កំពុងបើកកាមេរ៉ាស្កេន QR...');
 
-            try {
-                const scannerInstance = new Html5Qrcode('qrReaderViewport');
-                html5QrScanner = scannerInstance;
+            const isLibReady = await waitForHtml5QrcodeReady(2500);
+            if (!isLibReady) {
+                syncQrCameraUiState(false, '⚠️ មិនទាន់ផ្ទុក Library ស្កេន QR ឬបាត់បណ្តាញ');
+                showToast('មិនអាចផ្ទុកកម្មវិធីស្កេន QR បានទេ សូមពិនិត្យអ៊ីនធឺណិត!', 'error');
+                return;
+            }
 
-                const formats = (typeof Html5QrcodeSupportedFormats !== 'undefined' && Html5QrcodeSupportedFormats.QR_CODE)
-                    ? [Html5QrcodeSupportedFormats.QR_CODE]
-                    : undefined;
+            const formats = (typeof Html5QrcodeSupportedFormats !== 'undefined' && Html5QrcodeSupportedFormats.QR_CODE)
+                ? [Html5QrcodeSupportedFormats.QR_CODE]
+                : undefined;
 
-                const cameraConfig = {
+            const scanConfig = {
+                fps: 15,
+                qrbox: (viewfinderWidth, viewfinderHeight) => {
+                    const minEdge = Math.min(viewfinderWidth || 260, viewfinderHeight || 260);
+                    const boxSize = Math.max(170, Math.min(240, Math.floor(minEdge * 0.78)));
+                    return { width: boxSize, height: boxSize };
+                },
+                aspectRatio: 1.0,
+                ...(formats ? { formatsToSupport: formats } : {})
+            };
+
+            const onScanSuccess = (decodedText) => {
+                const cleanCode = String(decodedText || '').trim();
+                if (!cleanCode) return;
+                const nowMs = Date.now();
+                const cooldownMs = Math.max(1, Number(scanDisplayDelaySeconds || 2)) * 1000;
+                if (cleanCode.toLowerCase() === lastScannedCode.toLowerCase() && (nowMs - lastScannedTimestamp) < cooldownMs) return;
+                lastScannedCode = cleanCode;
+                lastScannedTimestamp = nowMs;
+                processAttendanceScan(cleanCode, true);
+            };
+
+            const cameraCandidates = [
+                {
                     facingMode: qrScannerFacingMode,
                     width: { ideal: 1280 },
                     height: { ideal: 720 },
                     advanced: [{ focusMode: 'continuous' }]
-                };
+                },
+                { facingMode: qrScannerFacingMode },
+                { facingMode: qrScannerFacingMode === 'environment' ? 'user' : 'environment' }
+            ];
 
-                const scanConfig = {
-                    fps: 18,
-                    qrbox: (viewfinderWidth, viewfinderHeight) => {
-                        const minEdge = Math.min(viewfinderWidth || 260, viewfinderHeight || 260);
-                        const boxSize = Math.max(170, Math.min(240, Math.floor(minEdge * 0.78)));
-                        return { width: boxSize, height: boxSize };
-                    },
-                    aspectRatio: 1.0,
-                    ...(formats ? { formatsToSupport: formats } : {})
-                };
+            try {
+                if (typeof Html5Qrcode.getCameras === 'function') {
+                    const cameras = await Html5Qrcode.getCameras().catch(() => []);
+                    if (Array.isArray(cameras) && cameras.length > 0) {
+                        const preferred = cameras.find(c => {
+                            const lbl = (c.label || '').toLowerCase();
+                            return qrScannerFacingMode === 'environment'
+                                ? (lbl.includes('back') || lbl.includes('rear') || lbl.includes('environment'))
+                                : (lbl.includes('front') || lbl.includes('user'));
+                        });
+                        const chosenCam = preferred || cameras[0];
+                        if (chosenCam && chosenCam.id) {
+                            cameraCandidates.splice(1, 0, chosenCam.id);
+                        }
+                    }
+                }
+            } catch (e) {}
 
-                scannerInstance.start(
-                    cameraConfig,
-                    scanConfig,
-                    (decodedText) => {
-                        const cleanCode = String(decodedText || '').trim();
-                        if (!cleanCode) return;
-                        const nowMs = Date.now();
-                        const cooldownMs = Math.max(1, Number(scanDisplayDelaySeconds || 2)) * 1000;
-                        if (cleanCode.toLowerCase() === lastScannedCode.toLowerCase() && (nowMs - lastScannedTimestamp) < cooldownMs) return;
-                        lastScannedCode = cleanCode;
-                        lastScannedTimestamp = nowMs;
-                        processAttendanceScan(cleanCode, true);
-                    },
-                    () => {}
-                ).then(() => {
-                    syncQrCameraUiState(true);
-                    setTimeout(() => {
-                        if (qrZoomLevel > 1) applyQrCameraZoom(qrZoomLevel, true);
-                        if (qrTorchEnabled) syncQrTorchHardware(true, true);
-                    }, 350);
-                }).catch((err) => {
-                    console.warn('QR Camera start error:', err);
-                    html5QrScanner = null;
-                    syncQrCameraUiState(false);
-                });
-            } catch (e) {
+            let started = false;
+            let lastErrorMsg = '';
+
+            for (const camTarget of cameraCandidates) {
+                const tempScanner = new Html5Qrcode('qrReaderViewport');
+                try {
+                    await tempScanner.start(camTarget, scanConfig, onScanSuccess, () => {});
+                    html5QrScanner = tempScanner;
+                    started = true;
+                    break;
+                } catch (err) {
+                    lastErrorMsg = err?.message || String(err || '');
+                    try { await tempScanner.clear(); } catch (_) {}
+                }
+            }
+
+            if (started && html5QrScanner) {
+                syncQrCameraUiState(true);
+                setTimeout(() => {
+                    if (qrZoomLevel > 1) applyQrCameraZoom(qrZoomLevel, true);
+                    if (qrTorchEnabled) syncQrTorchHardware(true, true);
+                }, 350);
+            } else {
                 html5QrScanner = null;
-                syncQrCameraUiState(false);
+                syncQrCameraUiState(false, '🔴 កាមេរ៉ាបើកមិនបាន — សូមពិនិត្យសិទ្ធិ Camera');
+                if (lastErrorMsg) {
+                    showToast(`⚠️ មិនអាចបើកកាមេរ៉ាបានទេ៖ ${lastErrorMsg}`, 'warning');
+                }
             }
         }
 
