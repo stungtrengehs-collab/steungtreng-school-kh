@@ -455,6 +455,7 @@
 
         // Camera & Photo States
         let currentCapturedPhoto = '';
+        let currentCapturedFaceDescriptor = null;
         let stuPhotoStream = null;
         let stuPhotoFacing = 'user';
 
@@ -673,7 +674,7 @@
                                 const refreshedUser = (db.users || []).find(u => u.id === currentUser.id || u.username === currentUser.username);
                                 if (refreshedUser) currentUser = refreshedUser;
                                 updateHeaderInfo();
-                                if (currentTab === 'attendance' && html5QrScanner) {
+                                if (currentTab === 'attendance' && (html5QrScanner || isFaceScannerRunning)) {
                                     // Preserve active camera stream during background Firebase sync
                                 } else {
                                     navigateTo(currentTab);
@@ -933,7 +934,7 @@
         });
 
         function logout() {
-            stopLiveQrScanner();
+            stopAllAttendanceScanners(false);
             currentUser = null;
             document.getElementById('appShell').classList.add('hidden');
             document.getElementById('loginScreen').classList.remove('hidden');
@@ -1004,7 +1005,7 @@
 
         function navigateTo(tabId) {
             if (currentTab === 'attendance' && tabId !== 'attendance') {
-                stopLiveQrScanner();
+                stopAllAttendanceScanners(false);
             }
             currentTab = tabId;
             renderSidebar();
@@ -1056,7 +1057,7 @@
                         </div>
                         <div class="flex flex-wrap gap-2">
                             <button onclick="navigateTo('attendance')" class="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold shadow flex items-center gap-2 transition">
-                                <i class="fas fa-qrcode"></i> ស្កេនវត្តមាន QR
+                                <i class="fas fa-qrcode"></i> ស្កេនវត្តមាន QR / Face
                             </button>
                             <button onclick="navigateTo('students'); openStudentFormModal()" class="px-4 py-2.5 bg-white text-primary-700 hover:bg-primary-50 rounded-xl text-xs font-bold shadow flex items-center gap-2 transition">
                                 <i class="fas fa-user-plus"></i> ចុះឈ្មោះសិស្សថ្មី
@@ -1105,7 +1106,7 @@
                                 db.attendance.slice(0, 8).map(a => `
                                     <div class="py-2.5 flex items-center justify-between gap-2 text-xs">
                                         <div class="min-w-0 flex-1">
-                                            <p class="font-bold text-slate-800 truncate">${a.targetName} <span class="font-mono text-[11px] text-primary-600">(${a.targetId})</span></p>
+                                            <p class="font-bold text-slate-800 truncate">${a.targetName} <span class="font-mono text-[11px] text-primary-600">(${a.targetId})</span> ${a.method === 'FACE' ? '<span class="px-1.5 py-0.2 bg-indigo-50 text-indigo-700 rounded text-[10px] font-bold">😊 FACE</span>' : '<span class="px-1.5 py-0.2 bg-slate-100 text-slate-600 rounded text-[10px] font-bold">QR</span>'}</p>
                                             <p class="text-[11px] text-slate-500 truncate">ថ្នាក់ ${a.room} • ${a.subject} • ${a.time || ''}</p>
                                         </div>
                                         <div class="flex items-center gap-1.5 shrink-0">
@@ -1201,17 +1202,23 @@
 
                     ${dirTab === 'STUDENTS' ? `
                         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                            ${studentsList.map(s => `
+                            ${studentsList.map(s => {
+                                const hasFace = Array.isArray(s.faceDescriptor) && s.faceDescriptor.length === 128;
+                                return `
                                 <div class="bg-white p-4 rounded-2xl shadow-xs border border-slate-100 flex items-center gap-3">
                                     ${s.photo ? `<img src="${s.photo}" class="w-14 h-14 rounded-2xl object-cover border">` : `<div class="w-14 h-14 rounded-2xl bg-primary-100 text-primary-700 flex items-center justify-center font-bold text-xl shrink-0">${s.nameKh.charAt(0)}</div>`}
                                     <div class="min-w-0 flex-1">
-                                        <span class="text-[10px] font-mono font-bold text-primary-600 bg-primary-50 px-2 py-0.5 rounded">${s.id}</span>
+                                        <div class="flex items-center gap-1">
+                                            <span class="text-[10px] font-mono font-bold text-primary-600 bg-primary-50 px-2 py-0.5 rounded">${s.id}</span>
+                                            ${hasFace ? `<span class="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded" title="បានចុះឈ្មោះមុខរួចរាល់">😊 Face</span>` : ''}
+                                        </div>
                                         <h4 class="font-bold text-slate-800 text-sm truncate mt-0.5">${s.nameKh}</h4>
                                         <p class="text-xs text-slate-500">ថ្នាក់ ${s.room} • ${s.gender} • 📞 ${s.phone || '-'}</p>
                                     </div>
                                     <button onclick="openStudentIDCard('${s.id}')" class="p-2 text-purple-600 hover:bg-purple-50 rounded-xl" title="មើលកាត QR"><i class="fas fa-qrcode"></i></button>
                                 </div>
-                            `).join('')}
+                            `;
+                            }).join('')}
                         </div>
                     ` : `
                         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1376,8 +1383,69 @@
         }
 
         // ============================================================================
-        // MODULE 4A: STUDENTS MANAGEMENT + SMART ID INSERT & AUTO SHIFT + UNDO
+        // MODULE 4A: STUDENTS MANAGEMENT + FACE DESCRIPTOR (128-FLOAT) + SMART ID SHIFT
         // ============================================================================
+        function updateFaceRegistrationBadgeUI() {
+            const badge = document.getElementById('stuFaceDescriptorBadge');
+            if (!badge) return;
+            const hasDesc = Array.isArray(currentCapturedFaceDescriptor) && currentCapturedFaceDescriptor.length === 128;
+            if (hasDesc) {
+                badge.className = 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300';
+                badge.innerHTML = '<i class="fas fa-check-circle text-emerald-600"></i> បានចុះឈ្មោះទម្រង់មុខ (128-D Ready)';
+            } else {
+                badge.className = 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-200/80 text-slate-600';
+                badge.innerHTML = '<i class="fas fa-user-slash"></i> មិនទាន់មានទិន្នន័យមុខ';
+            }
+        }
+
+        async function extractFaceDescriptorFromSource(mediaElement) {
+            const ready = await ensureFaceApiModelsLoaded((statusMsg) => {
+                const badge = document.getElementById('stuFaceDescriptorBadge');
+                if (badge) {
+                    badge.className = 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-100 text-indigo-800';
+                    badge.innerHTML = `<i class="fas fa-spinner fa-spin"></i> ${statusMsg}`;
+                }
+            });
+            if (!ready || typeof faceapi === 'undefined') {
+                updateFaceRegistrationBadgeUI();
+                return null;
+            }
+            try {
+                const options = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.45 });
+                const detection = await faceapi
+                    .detectSingleFace(mediaElement, options)
+                    .withFaceLandmarks()
+                    .withFaceDescriptor();
+
+                if (!detection || !detection.descriptor) {
+                    updateFaceRegistrationBadgeUI();
+                    return null;
+                }
+                const arr128 = Array.from(detection.descriptor).map(n => Number(n.toFixed(6)));
+                currentCapturedFaceDescriptor = arr128;
+                updateFaceRegistrationBadgeUI();
+                return arr128;
+            } catch (err) {
+                console.error('Face descriptor extraction error:', err);
+                updateFaceRegistrationBadgeUI();
+                return null;
+            }
+        }
+
+        async function registerStudentFaceFromUploadedPhoto() {
+            const imgEl = document.getElementById('stuPhotoPreview');
+            if (!imgEl || !currentCapturedPhoto) {
+                showToast('សូមជ្រើសរើសរូបភាព ឬថតរូបសិស្សជាមុនសិន!', 'warning');
+                return;
+            }
+            const desc = await extractFaceDescriptorFromSource(imgEl);
+            if (desc) {
+                showToast('✅ បានទាញយកទម្រង់មុខ 128-float ពីរូបថតសិស្សជោគជ័យ!', 'success');
+            } else {
+                showToast('⚠️ រកមិនឃើញមុខច្បាស់ក្នុងរូបថតនេះទេ សូមសាកល្បងរូបថតដែលឃើញមុខចំ និងភ្លឺច្បាស់!', 'warning');
+            }
+        }
+
         function handleStudentPhotoUpload(event) {
             const file = event.target.files[0];
             if (!file) return;
@@ -1386,7 +1454,14 @@
                 currentCapturedPhoto = e.target.result;
                 const img = document.getElementById('stuPhotoPreview');
                 const ph = document.getElementById('stuPhotoPlaceholder');
-                if (img) { img.src = currentCapturedPhoto; img.classList.remove('hidden'); }
+                if (img) {
+                    img.onload = async () => {
+                        const desc = await extractFaceDescriptorFromSource(img);
+                        if (desc) showToast('😊 បានទាញទម្រង់មុខ (128-D) ដោយស្វ័យប្រវត្តិ!', 'success');
+                    };
+                    img.src = currentCapturedPhoto;
+                    img.classList.remove('hidden');
+                }
                 if (ph) ph.classList.add('hidden');
             };
             reader.readAsDataURL(file);
@@ -1398,7 +1473,7 @@
             const video = document.getElementById('stuCameraVideo');
             if (!box || !video) return;
             try {
-                stuPhotoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: stuPhotoFacing } });
+                stuPhotoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: stuPhotoFacing, width: { ideal: 640 }, height: { ideal: 480 } } });
                 video.srcObject = stuPhotoStream;
                 box.classList.remove('hidden');
             } catch (err) {
@@ -1411,20 +1486,27 @@
             startStudentPhotoCamera();
         }
 
-        function captureStudentPhoto() {
+        async function captureStudentPhoto() {
             const video = document.getElementById('stuCameraVideo');
             const canvas = document.getElementById('stuCameraCanvas');
             if (!video || !canvas) return;
-            canvas.width = video.videoWidth || 320;
-            canvas.height = video.videoHeight || 240;
+            canvas.width = video.videoWidth || 640;
+            canvas.height = video.videoHeight || 480;
             canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+
+            const desc = await extractFaceDescriptorFromSource(video);
+
             currentCapturedPhoto = canvas.toDataURL('image/jpeg', 0.8);
             const img = document.getElementById('stuPhotoPreview');
             const ph = document.getElementById('stuPhotoPlaceholder');
             if (img) { img.src = currentCapturedPhoto; img.classList.remove('hidden'); }
             if (ph) ph.classList.add('hidden');
             stopStudentPhotoCamera();
-            showToast('បានថតរូបសិស្សជោគជ័យ!', 'success');
+            if (desc) {
+                showToast('🎉 បានថតរូប និងចុះឈ្មោះទម្រង់មុខ (128-D) ជោគជ័យ!', 'success');
+            } else {
+                showToast('បានថតរូបសិស្សរួចរាល់ (មិនទាន់ចាប់បានទម្រង់មុខច្បាស់ សូមសាកថតម្តងទៀតបើចង់ប្រើ Face Scan)', 'warning');
+            }
         }
 
         function stopStudentPhotoCamera() {
@@ -1438,10 +1520,12 @@
 
         function clearStudentPhoto() {
             currentCapturedPhoto = '';
+            currentCapturedFaceDescriptor = null;
             const img = document.getElementById('stuPhotoPreview');
             const ph = document.getElementById('stuPhotoPlaceholder');
             if (img) { img.src = ''; img.classList.add('hidden'); }
             if (ph) ph.classList.remove('hidden');
+            updateFaceRegistrationBadgeUI();
         }
 
         function renderStudents(container) {
@@ -1514,16 +1598,21 @@
                                     <th class="py-3.5 px-4">ព័ត៌មានសិស្ស</th>
                                     <th class="py-3.5 px-4">ភេទ</th>
                                     <th class="py-3.5 px-4">ថ្នាក់ / ក្រុម</th>
-                                    <th class="py-3.5 px-4">ទូរស័ព្ទអាណាព្យាបាល</th>
+                                    <th class="py-3.5 px-4">ទូរស័ព្ទ / Telegram</th>
                                     <th class="py-3.5 px-4">ថ្លៃសិក្សា</th>
                                     <th class="py-3.5 px-4 text-right">សកម្មភាព</th>
                                 </tr>
                             </thead>
                             <tbody class="divide-y divide-slate-100">
                                 ${filtered.length === 0 ? `<tr><td colspan="7" class="py-8 text-center text-slate-400">មិនមានទិន្នន័យសិស្សទេ</td></tr>` : 
-                                filtered.map(s => `
+                                filtered.map(s => {
+                                    const hasFace = Array.isArray(s.faceDescriptor) && s.faceDescriptor.length === 128;
+                                    return `
                                     <tr class="hover:bg-slate-50/80 transition">
-                                        <td class="py-3 px-4 font-mono text-xs font-semibold text-primary-600">${s.id}</td>
+                                        <td class="py-3 px-4 font-mono text-xs font-semibold text-primary-600">
+                                            ${s.id}
+                                            ${hasFace ? `<span class="block mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 bg-indigo-50 text-indigo-700 rounded text-[10px] font-sans font-bold">😊 Face ID</span>` : ''}
+                                        </td>
                                         <td class="py-3 px-4">
                                             <div class="flex items-center gap-3">
                                                 ${s.photo 
@@ -1541,7 +1630,10 @@
                                             <span class="px-2.5 py-1 bg-blue-50 text-blue-700 rounded-lg text-xs font-semibold">ថ្នាក់ ${s.room}</span>
                                             <span class="text-xs text-slate-500 block mt-0.5">${s.group}</span>
                                         </td>
-                                        <td class="py-3 px-4 text-slate-600">${s.phone}</td>
+                                        <td class="py-3 px-4 text-slate-600 text-xs">
+                                            <p>${s.phone || '-'}</p>
+                                            ${s.tgChatId ? `<span class="inline-flex items-center gap-1 text-[10px] text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded font-mono mt-0.5"><i class="fab fa-telegram"></i> ${s.tgChatId}</span>` : ''}
+                                        </td>
                                         <td class="py-3 px-4">
                                             ${s.feePaid >= s.feeTotal 
                                                 ? `<span class="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded text-xs font-medium">បង់រួច ($${s.feePaid})</span>`
@@ -1555,7 +1647,8 @@
                                             <button onclick="deleteStudent('${s.id}')" title="លុប" class="p-2 text-red-600 hover:bg-red-50 rounded-lg transition"><i class="fas fa-trash"></i></button>
                                         </td>
                                     </tr>
-                                `).join('')}
+                                `;
+                                }).join('')}
                             </tbody>
                         </table>
                     </div>
@@ -1659,6 +1752,7 @@
             const missingId = findFirstMissingStudentId();
             const defaultNewId = missingId || nextId;
             currentCapturedPhoto = s?.photo || '';
+            currentCapturedFaceDescriptor = (s && Array.isArray(s.faceDescriptor) && s.faceDescriptor.length === 128) ? s.faceDescriptor : null;
             const availableClasses = db.classes.filter(c => (!c.year || c.year === db.settings.currentYear) && isItemInActiveLevel(c));
             const uniqueGrades = [...new Set([...getLevelGradesList(activeLvl), ...availableClasses.map(c => c.grade)])];
             const totalStudentsCount = (db.students || []).length;
@@ -1674,15 +1768,23 @@
                             </div>
                         </div>
                         <div class="flex-1 space-y-2 text-center sm:text-left">
-                            <p class="text-xs font-bold text-slate-700">រូបថតសម្រាប់បណ្ណសម្គាល់ខ្លួនសិស្ស (Student Photo)</p>
+                            <div class="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
+                                <p class="text-xs font-bold text-slate-700">រូបថត & ចុះឈ្មោះទម្រង់មុខ (Face Recognition)</p>
+                                <span id="stuFaceDescriptorBadge" class="${currentCapturedFaceDescriptor ? 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300' : 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-200/80 text-slate-600'}">
+                                    ${currentCapturedFaceDescriptor ? '<i class="fas fa-check-circle text-emerald-600"></i> បានចុះឈ្មោះទម្រង់មុខ (128-D Ready)' : '<i class="fas fa-user-slash"></i> មិនទាន់មានទិន្នន័យមុខ'}
+                                </span>
+                            </div>
                             <div class="flex flex-wrap justify-center sm:justify-start gap-2">
                                 <button type="button" onclick="startStudentPhotoCamera()" class="px-3 py-1.5 bg-primary-600 hover:bg-primary-700 text-white rounded-xl text-xs font-medium flex items-center gap-1.5 shadow-xs">
-                                    <i class="fas fa-video"></i> កាមេរ៉ាផ្ទាល់
+                                    <i class="fas fa-video"></i> កាមេរ៉ាផ្ទាល់ (ថត & ស្គេនមុខ)
                                 </button>
                                 <label class="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer">
                                     <i class="fas fa-upload"></i> ជ្រើសរើសរូបភាព
                                     <input type="file" accept="image/*" onchange="handleStudentPhotoUpload(event)" class="hidden">
                                 </label>
+                                <button type="button" onclick="registerStudentFaceFromUploadedPhoto()" class="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold flex items-center gap-1.5" title="ទាញទម្រង់មុខ 128-float ចេញពីរូបថតសិស្ស">
+                                    <i class="fas fa-smile"></i> ទាញ Face ID ពីរូបថត
+                                </button>
                                 ${currentCapturedPhoto ? `<button type="button" onclick="clearStudentPhoto()" class="px-2.5 py-1.5 bg-red-50 text-red-600 rounded-xl text-xs"><i class="fas fa-trash"></i></button>` : ''}
                             </div>
                             <div id="stuCameraBox" class="hidden mt-3 space-y-2 bg-slate-900 p-2.5 rounded-xl">
@@ -1690,7 +1792,7 @@
                                 <canvas id="stuCameraCanvas" class="hidden"></canvas>
                                 <div class="flex justify-center gap-2">
                                     <button type="button" onclick="switchStudentCameraFacing()" class="px-3 py-1.5 bg-slate-700 text-white rounded-lg text-xs">ប្តូរកាមេរ៉ា</button>
-                                    <button type="button" onclick="captureStudentPhoto()" class="px-4 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold">ថតរូប</button>
+                                    <button type="button" onclick="captureStudentPhoto()" class="px-4 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold">ថតរូប & រក្សាទុកមុខ</button>
                                     <button type="button" onclick="stopStudentPhotoCamera()" class="px-3 py-1.5 bg-red-600 text-white rounded-lg text-xs">បិទ</button>
                                 </div>
                             </div>
@@ -1762,6 +1864,10 @@
                             <label class="block text-xs font-semibold text-slate-600 mb-1">លេខទូរស័ព្ទអាណាព្យាបាល</label>
                             <input type="text" id="stuPhone" required value="${s ? s.phone : ''}" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm" placeholder="012 345 678">
                         </div>
+                        <div class="sm:col-span-2">
+                            <label class="block text-xs font-semibold text-sky-800 mb-1"><i class="fab fa-telegram text-sky-600"></i> Telegram Chat ID អាណាព្យាបាល/សិស្ស (ស្រេចចិត្ត - ផ្ញើដំណឹងផ្ទាល់ពេលស្គេន QR/Face)</label>
+                            <input type="text" id="stuTgChatId" value="${s?.tgChatId || ''}" class="w-full px-3 py-2 border border-sky-200 bg-sky-50/40 rounded-xl text-sm font-mono" placeholder="ឧ. 987654321 ឬ -100123456789">
+                        </div>
                         <div>
                             <label class="block text-xs font-semibold text-slate-600 mb-1">ថ្លៃសិក្សាសរុប ($)</label>
                             <input type="number" id="stuFeeTotal" value="${s ? s.feeTotal : 250}" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
@@ -1794,10 +1900,12 @@
                     room: document.getElementById('stuRoom').value,
                     group: document.getElementById('stuGroup').value,
                     phone: document.getElementById('stuPhone').value,
+                    tgChatId: (document.getElementById('stuTgChatId')?.value || '').trim(),
                     year: document.getElementById('stuYear').value,
                     feeTotal: Number(document.getElementById('stuFeeTotal').value),
                     feePaid: Number(document.getElementById('stuFeePaid').value),
                     photo: currentCapturedPhoto,
+                    faceDescriptor: currentCapturedFaceDescriptor || null,
                     history: s ? s.history : [`${db.settings.currentYear}: ចុះឈ្មោះចូលរៀនថ្នាក់ ${document.getElementById('stuRoom').value}`]
                 });
 
@@ -1841,6 +1949,7 @@
                     logAudit('បន្ថែមសិស្សថ្មី', `${data.nameKh} (${data.id})`);
                     showToast('បានបញ្ចូលសិស្សថ្មីជោគជ័យ!', 'success');
                 }
+                if (typeof rebuildFaceMatcher === 'function') rebuildFaceMatcher();
                 saveDB(); closeModal(); renderStudents(document.getElementById('mainContent'));
             };
         }
@@ -2149,8 +2258,8 @@
         }
 
         function exportStudentsCSV() {
-            const rows = [['អត្តលេខ', 'ឈ្មោះខ្មែរ', 'ឈ្មោះឡាតាំង', 'ភេទ', 'ថ្ងៃកំណើត', 'ថ្នាក់', 'ក្រុម', 'ទូរស័ព្ទ', 'ឆ្នាំសិក្សា']];
-            db.students.forEach(s => rows.push([s.id, s.nameKh, s.nameEn, s.gender, s.dob, s.room, s.group, s.phone, s.year]));
+            const rows = [['អត្តលេខ', 'ឈ្មោះខ្មែរ', 'ឈ្មោះឡាតាំង', 'ភេទ', 'ថ្ងៃកំណើត', 'ថ្នាក់', 'ក្រុម', 'ទូរស័ព្ទ', 'Telegram Chat ID', 'ឆ្នាំសិក្សា']];
+            db.students.forEach(s => rows.push([s.id, s.nameKh, s.nameEn, s.gender, s.dob, s.room, s.group, s.phone, s.tgChatId || '', s.year]));
             exportToCSV('Students_List.csv', rows);
         }
 
@@ -2438,13 +2547,29 @@
         }
 
         // ============================================================================
-        // MODULE 4C: ATTENDANCE SYSTEM & LIVE QR SCANNER
+        // MODULE 4C: ATTENDANCE SYSTEM (LIVE QR + LAZY-LOADED FACE RECOGNITION)
         // ============================================================================
         let html5QrScanner = null;
         let qrScannerFacingMode = 'environment';
         let isQrCameraUserDisabled = false;
         let qrTorchEnabled = false;
         let qrZoomLevel = 1.0;
+
+        // Real-time Face Recognition States (Lazy Loaded)
+        let attendanceScanTechMode = 'QR'; // 'QR' | 'FACE'
+        let faceApiModelsLoaded = false;
+        let faceApiLoadingPromise = null;
+        let faceCameraStream = null;
+        let faceScanIntervalId = null;
+        let isFaceScannerRunning = false;
+        let isFaceDetectTickBusy = false;
+        let cachedFaceMatcher = null;
+        let lastFaceMatchedId = '';
+        let lastFaceMatchedTimestamp = 0;
+
+        const FACE_API_CDN_SCRIPT = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.min.js';
+        const FACE_API_MODELS_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/model';
+
         let attendanceFilterType = 'ALL';
         let attendanceFilterRoom = 'ALL';
         let attendanceSelectedDate = new Date().toISOString().split('T')[0];
@@ -2459,6 +2584,252 @@
         let indSummaryFilterDate = '';
         let indSummaryFilterMonth = '';
 
+        function stopAllAttendanceScanners(updateUi = true) {
+            stopLiveQrScanner(updateUi);
+            stopLiveFaceScanner(updateUi);
+        }
+
+        async function switchAttendanceScanTechMode(newTechMode) {
+            if (newTechMode === attendanceScanTechMode) return;
+            // Cleanly stop previous camera stream before switching between QR and FACE
+            stopAllAttendanceScanners(false);
+            attendanceScanTechMode = newTechMode;
+            if (newTechMode === 'FACE') {
+                attendanceScannerTargetType = 'Student';
+                isQrCameraUserDisabled = false;
+            }
+            renderAttendance(document.getElementById('mainContent'), false);
+        }
+
+        function loadScriptOnce(src) {
+            return new Promise((resolve, reject) => {
+                if (document.querySelector(`script[src="${src}"]`)) {
+                    resolve();
+                    return;
+                }
+                const s = document.createElement('script');
+                s.src = src;
+                s.async = true;
+                s.onload = () => resolve();
+                s.onerror = () => reject(new Error('Failed to load face-api script'));
+                document.head.appendChild(s);
+            });
+        }
+
+        async function ensureFaceApiModelsLoaded(onProgress = null) {
+            if (faceApiModelsLoaded && typeof faceapi !== 'undefined') return true;
+            if (faceApiLoadingPromise) return faceApiLoadingPromise;
+
+            faceApiLoadingPromise = (async () => {
+                try {
+                    if (onProgress) onProgress('⏳ កំពុងផ្ទុក AI Face Library...');
+                    if (typeof faceapi === 'undefined') {
+                        await loadScriptOnce(FACE_API_CDN_SCRIPT);
+                    }
+                    if (typeof faceapi === 'undefined') throw new Error('faceapi undefined');
+
+                    if (onProgress) onProgress('⏳ កំពុងផ្ទុក Models (TinyFace + Landmark + Recognition)...');
+                    await Promise.all([
+                        faceapi.nets.tinyFaceDetector.loadFromUri(FACE_API_MODELS_URL),
+                        faceapi.nets.faceLandmark68Net.loadFromUri(FACE_API_MODELS_URL),
+                        faceapi.nets.faceRecognitionNet.loadFromUri(FACE_API_MODELS_URL)
+                    ]);
+                    faceApiModelsLoaded = true;
+                    rebuildFaceMatcher();
+                    return true;
+                } catch (err) {
+                    console.error('Lazy load face-api error:', err);
+                    showToast('❌ មិនអាចផ្ទុក AI Face Recognition Models បានទេ សូមពិនិត្យអ៊ីនធឺណិត!', 'error');
+                    return false;
+                } finally {
+                    faceApiLoadingPromise = null;
+                }
+            })();
+
+            return faceApiLoadingPromise;
+        }
+
+        function rebuildFaceMatcher() {
+            if (typeof faceapi === 'undefined' || !faceApiModelsLoaded) {
+                cachedFaceMatcher = null;
+                return null;
+            }
+            const labeledDescriptors = [];
+            (db.students || []).forEach(stu => {
+                if (!stu || !stu.id) return;
+                if (scannerSelectedClass && scannerSelectedClass !== 'AUTO' && scannerSelectedClass !== 'TEACHER_MODE') {
+                    if (String(stu.room || '').trim().toLowerCase() !== scannerSelectedClass.trim().toLowerCase()) return;
+                }
+                if (Array.isArray(stu.faceDescriptor) && stu.faceDescriptor.length === 128) {
+                    const f32 = new Float32Array(stu.faceDescriptor);
+                    labeledDescriptors.push(new faceapi.LabeledFaceDescriptors(String(stu.id), [f32]));
+                }
+            });
+
+            if (labeledDescriptors.length === 0) {
+                cachedFaceMatcher = null;
+                return null;
+            }
+            cachedFaceMatcher = new faceapi.FaceMatcher(labeledDescriptors, 0.52);
+            return cachedFaceMatcher;
+        }
+
+        async function toggleLiveFaceScanner() {
+            if (isFaceScannerRunning) {
+                isQrCameraUserDisabled = true;
+                stopLiveFaceScanner(true);
+            } else {
+                isQrCameraUserDisabled = false;
+                await startLiveFaceScanner();
+            }
+        }
+
+        async function startLiveFaceScanner() {
+            stopLiveQrScanner(false);
+            if (isFaceScannerRunning) return;
+
+            const videoEl = document.getElementById('faceVideoElement');
+            const canvasEl = document.getElementById('faceOverlayCanvas');
+            if (!videoEl) return;
+
+            syncFaceCameraUiState(true, '⏳ កំពុងផ្ទុក AI Face Models...');
+            const modelsReady = await ensureFaceApiModelsLoaded((msg) => syncFaceCameraUiState(true, msg));
+            if (!modelsReady) {
+                syncFaceCameraUiState(false, '🔴 ផ្ទុក AI Face Models មិនបានសម្រេច');
+                return;
+            }
+
+            const matcher = rebuildFaceMatcher();
+            const registeredCount = (db.students || []).filter(s => Array.isArray(s.faceDescriptor) && s.faceDescriptor.length === 128).length;
+            if (!matcher || registeredCount === 0) {
+                syncFaceCameraUiState(false, '⚠️ មិនទាន់មានសិស្សចុះឈ្មោះ Face ID ទេ (សូមចុះឈ្មោះមុខក្នុង "គ្រប់គ្រងសិស្ស")');
+                showToast('⚠️ មិនទាន់មានទិន្នន័យមុខសិស្ស (128-D) ទេ! សូមបញ្ចូល/ថតរូបសិស្សជាមុនសិន។', 'warning');
+                return;
+            }
+
+            try {
+                faceCameraStream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        facingMode: qrScannerFacingMode,
+                        width: { ideal: 640 },
+                        height: { ideal: 480 }
+                    },
+                    audio: false
+                });
+                videoEl.srcObject = faceCameraStream;
+                await videoEl.play();
+                isFaceScannerRunning = true;
+                syncFaceCameraUiState(true, `🟢 កំពុងស្គេនមុខផ្ទាល់ (សិស្សមាន Face ID៖ ${registeredCount} នាក់)`);
+
+                const detectorOptions = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 });
+
+                faceScanIntervalId = setInterval(async () => {
+                    if (!isFaceScannerRunning || isFaceDetectTickBusy || videoEl.paused || videoEl.ended || videoEl.readyState < 2) return;
+                    isFaceDetectTickBusy = true;
+                    try {
+                        const detection = await faceapi
+                            .detectSingleFace(videoEl, detectorOptions)
+                            .withFaceLandmarks()
+                            .withFaceDescriptor();
+
+                        if (canvasEl) {
+                            const displaySize = { width: videoEl.clientWidth || 640, height: videoEl.clientHeight || 270 };
+                            if (canvasEl.width !== displaySize.width || canvasEl.height !== displaySize.height) {
+                                canvasEl.width = displaySize.width;
+                                canvasEl.height = displaySize.height;
+                            }
+                            const ctx = canvasEl.getContext('2d');
+                            ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+
+                            if (detection) {
+                                const resized = faceapi.resizeResults(detection, displaySize);
+                                const box = resized.detection.box;
+                                const activeMatcher = cachedFaceMatcher || rebuildFaceMatcher();
+                                const bestMatch = activeMatcher ? activeMatcher.findBestMatch(detection.descriptor) : null;
+                                const isKnown = bestMatch && bestMatch.label !== 'unknown';
+
+                                ctx.strokeStyle = isKnown ? '#10b981' : '#f59e0b';
+                                ctx.lineWidth = 3;
+                                ctx.strokeRect(box.x, box.y, box.width, box.height);
+
+                                if (isKnown) {
+                                    const matchedStu = (db.students || []).find(s => String(s.id) === String(bestMatch.label));
+                                    ctx.fillStyle = '#10b981';
+                                    ctx.fillRect(box.x, Math.max(0, box.y - 24), box.width, 24);
+                                    ctx.fillStyle = '#ffffff';
+                                    ctx.font = 'bold 12px "Kantumruy Pro", sans-serif';
+                                    ctx.fillText(`${matchedStu ? matchedStu.nameKh : bestMatch.label} (${bestMatch.label})`, box.x + 6, Math.max(16, box.y - 7));
+
+                                    const nowMs = Date.now();
+                                    const cooldownMs = Math.max(2, Number(scanDisplayDelaySeconds || 2)) * 1000;
+                                    if (bestMatch.label !== lastFaceMatchedId || (nowMs - lastFaceMatchedTimestamp) >= cooldownMs) {
+                                        lastFaceMatchedId = bestMatch.label;
+                                        lastFaceMatchedTimestamp = nowMs;
+                                        await processAttendanceScan(bestMatch.label, true, 'FACE');
+                                    }
+                                }
+                            }
+                        }
+                    } catch (tickErr) {
+                        // Ignore transient frame errors
+                    } finally {
+                        isFaceDetectTickBusy = false;
+                    }
+                }, 300);
+            } catch (err) {
+                isFaceScannerRunning = false;
+                syncFaceCameraUiState(false, '🔴 មិនអាចបើកកាមេរ៉ាស្គេនមុខបានទេ');
+                showToast(`⚠️ មិនអាចបើកកាមេរ៉ាបានទេ៖ ${err.message || err}`, 'error');
+            }
+        }
+
+        function stopLiveFaceScanner(updateUi = true) {
+            isFaceScannerRunning = false;
+            isFaceDetectTickBusy = false;
+            if (faceScanIntervalId) {
+                clearInterval(faceScanIntervalId);
+                faceScanIntervalId = null;
+            }
+            if (faceCameraStream) {
+                faceCameraStream.getTracks().forEach(track => {
+                    try { track.stop(); } catch (_) {}
+                });
+                faceCameraStream = null;
+            }
+            const videoEl = document.getElementById('faceVideoElement');
+            if (videoEl) {
+                try { videoEl.srcObject = null; } catch (_) {}
+            }
+            const canvasEl = document.getElementById('faceOverlayCanvas');
+            if (canvasEl) {
+                const ctx = canvasEl.getContext('2d');
+                if (ctx) ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+            }
+            if (updateUi) {
+                syncFaceCameraUiState(false);
+            }
+        }
+
+        function syncFaceCameraUiState(isOpen, statusMessage = '') {
+            const placeholder = document.getElementById('faceCameraClosedPlaceholder');
+            const btn = document.getElementById('btnToggleFaceCam');
+            const statusLbl = document.getElementById('faceCamStatusLabel');
+            if (placeholder) {
+                if (isOpen) placeholder.classList.add('hidden');
+                else placeholder.classList.remove('hidden');
+            }
+            if (btn) {
+                btn.innerHTML = isOpen ? '<i class="fas fa-video-slash"></i> បិទកាមេរ៉ា' : '<i class="fas fa-video"></i> បើកកាមេរ៉ា';
+                btn.className = isOpen
+                    ? 'px-4 py-2 bg-red-50 hover:bg-red-100 text-red-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs'
+                    : 'px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs';
+            }
+            if (statusLbl) {
+                statusLbl.innerText = statusMessage || (isOpen ? '🟢 កាមេរ៉ាស្គេនមុខកំពុងដំណើរការ' : '🔴 កាមេរ៉ាស្គេនមុខត្រូវបានបិទ');
+                statusLbl.className = `text-[11px] text-center ${isOpen ? 'text-indigo-600' : 'text-slate-500'} font-medium`;
+            }
+        }
+
         function setScannerTargetClass(roomVal) {
             scannerSelectedClass = roomVal;
             if (isScannerClassLocked) {
@@ -2469,6 +2840,7 @@
                     localStorage.setItem('LOCKED_SCANNER_CLASS', roomVal);
                 }
             }
+            if (faceApiModelsLoaded) rebuildFaceMatcher();
             updateLiveScheduleBanner();
             renderAttendance(document.getElementById('mainContent'));
         }
@@ -2618,10 +2990,11 @@
         }, 5000);
 
         function renderAttendance(container, preserveScanner = false) {
-            if (!preserveScanner && html5QrScanner) {
-                stopLiveQrScanner(false);
+            if (!preserveScanner) {
+                stopAllAttendanceScanners(false);
             }
-            const isScannerCurrentlyRunning = Boolean(html5QrScanner);
+            const isFaceMode = attendanceScanTechMode === 'FACE';
+            const isScannerCurrentlyRunning = isFaceMode ? Boolean(isFaceScannerRunning) : Boolean(html5QrScanner);
             const activeLvl = getActiveLevel();
             const isPrimary = activeLvl === 'PRIMARY';
             const levelClasses = db.classes.filter(c => (!c.year || c.year === db.settings.currentYear) && isItemInActiveLevel(c));
@@ -2679,19 +3052,35 @@
             container.innerHTML = `
                 <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
                     <div class="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-5">
+                        <!-- ប៊ូតុងប្តូររបៀបស្កេន (QR Code vs Real-time Face Recognition) -->
+                        <div class="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-2xl border border-slate-200">
+                            <button type="button" onclick="switchAttendanceScanTechMode('QR')" class="py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${!isFaceMode ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                                <i class="fas fa-qrcode"></i> ស្កេន QR Code
+                            </button>
+                            <button type="button" onclick="switchAttendanceScanTechMode('FACE')" class="py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${isFaceMode ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                                <i class="fas fa-smile"></i> ស្កេនមុខ (Face)
+                            </button>
+                        </div>
+
                         <div class="flex items-center justify-between">
                             <div class="flex items-center gap-3">
-                                <div class="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-lg shadow-xs">
-                                    <i class="fas fa-camera"></i>
+                                <div class="w-10 h-10 rounded-2xl ${isFaceMode ? 'bg-indigo-50 text-indigo-600' : 'bg-emerald-50 text-emerald-600'} flex items-center justify-center text-lg shadow-xs">
+                                    <i class="fas ${isFaceMode ? 'fa-user-check' : 'fa-camera'}"></i>
                                 </div>
                                 <div>
-                                    <h3 class="font-bold text-slate-800 text-base">ស្កេន QR វត្តមាន (${isPrimary ? 'បឋមសិក្សា' : 'មធ្យមសិក្សា'})</h3>
-                                    <p class="text-[11px] text-slate-500">បែងចែកដាច់ពីគ្នា (សិស្ស vs គ្រូបង្រៀន)</p>
+                                    <h3 class="font-bold text-slate-800 text-base">${isFaceMode ? 'ស្កេនវត្តមានតាមមុខ (Face)' : `ស្កេន QR វត្តមាន (${isPrimary ? 'បឋមសិក្សា' : 'មធ្យមសិក្សា'})`}</h3>
+                                    <p class="text-[11px] text-slate-500">${isFaceMode ? 'សម្គាល់មុខសិស្សផ្ទាល់ៗ (128-D TinyFace)' : 'បែងចែកដាច់ពីគ្នា (សិស្ស vs គ្រូបង្រៀន)'}</p>
                                 </div>
                             </div>
-                            <button type="button" onclick="toggleLiveQrScanner()" id="btnToggleQrCam" class="px-4 py-2 ${isScannerCurrentlyRunning ? 'bg-red-50 hover:bg-red-100 text-red-700' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'} rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs">
-                                <i class="fas ${isScannerCurrentlyRunning ? 'fa-video-slash' : 'fa-video'}"></i> ${isScannerCurrentlyRunning ? 'បិទកាមេរ៉ា' : 'បើកកាមេរ៉ា'}
-                            </button>
+                            ${isFaceMode ? `
+                                <button type="button" onclick="toggleLiveFaceScanner()" id="btnToggleFaceCam" class="px-4 py-2 ${isScannerCurrentlyRunning ? 'bg-red-50 hover:bg-red-100 text-red-700' : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700'} rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs">
+                                    <i class="fas ${isScannerCurrentlyRunning ? 'fa-video-slash' : 'fa-video'}"></i> ${isScannerCurrentlyRunning ? 'បិទកាមេរ៉ា' : 'បើកកាមេរ៉ា'}
+                                </button>
+                            ` : `
+                                <button type="button" onclick="toggleLiveQrScanner()" id="btnToggleQrCam" class="px-4 py-2 ${isScannerCurrentlyRunning ? 'bg-red-50 hover:bg-red-100 text-red-700' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'} rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs">
+                                    <i class="fas ${isScannerCurrentlyRunning ? 'fa-video-slash' : 'fa-video'}"></i> ${isScannerCurrentlyRunning ? 'បិទកាមេរ៉ា' : 'បើកកាមេរ៉ា'}
+                                </button>
+                            `}
                         </div>
 
                         <div class="p-3.5 rounded-2xl border ${attendanceScannerTargetType === 'Teacher' ? 'bg-slate-100/80 border-slate-200 opacity-75' : (isScannerClassLocked ? 'bg-amber-50/90 border-amber-300' : 'bg-primary-50/70 border-primary-200')} space-y-2.5">
@@ -2719,7 +3108,7 @@
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
                                 <label class="block text-xs font-semibold text-slate-600 mb-1">ប្រភេទស្កេន *</label>
-                                <select id="attType" onchange="updateAttTargetList()" class="w-full px-3.5 py-2.5 border rounded-xl text-xs font-bold ${attendanceScannerTargetType === 'Teacher' ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-blue-50 border-blue-300 text-blue-800'}">
+                                <select id="attType" onchange="updateAttTargetList()" ${isFaceMode ? 'disabled' : ''} class="w-full px-3.5 py-2.5 border rounded-xl text-xs font-bold ${attendanceScannerTargetType === 'Teacher' ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-blue-50 border-blue-300 text-blue-800'}">
                                     <option value="Student" ${attendanceScannerTargetType === 'Student' ? 'selected' : ''}>👨‍🎓 ស្កេនវត្តមានសិស្ស (Student)</option>
                                     <option value="Teacher" ${attendanceScannerTargetType === 'Teacher' ? 'selected' : ''}>👩‍🏫 ស្កេនវត្តមានគ្រូបង្រៀន (Teacher)</option>
                                 </select>
@@ -2753,31 +3142,46 @@
                             </div>
                         </div>
 
-                        <div class="relative bg-slate-950 rounded-2xl overflow-hidden shadow-inner flex flex-col items-center justify-center min-h-[270px]">
-                            <div id="qrReaderViewport" class="w-full h-full object-cover"></div>
-                            <div id="qrCameraClosedPlaceholder" class="${isScannerCurrentlyRunning ? 'hidden' : ''} absolute inset-0 flex flex-col items-center justify-center text-slate-400 p-4 text-center bg-slate-900/95 z-10">
-                                <i class="fas fa-video-slash text-3xl mb-2 opacity-50"></i>
-                                <p class="text-xs">កាមេរ៉ាមិនទាន់បានបើកដំណើរការ</p>
-                                <button type="button" onclick="toggleLiveQrScanner()" class="mt-2 px-4 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold shadow">បើកកាមេរ៉ាឥឡូវនេះ</button>
+                        ${isFaceMode ? `
+                            <!-- FACE RECOGNITION CAMERA VIEWPORT -->
+                            <div class="relative bg-slate-950 rounded-2xl overflow-hidden shadow-inner flex flex-col items-center justify-center min-h-[270px]">
+                                <video id="faceVideoElement" autoplay muted playsinline class="w-full h-[270px] object-cover rounded-2xl"></video>
+                                <canvas id="faceOverlayCanvas" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
+                                <div id="faceCameraClosedPlaceholder" class="${isScannerCurrentlyRunning ? 'hidden' : ''} absolute inset-0 flex flex-col items-center justify-center text-slate-300 p-4 text-center bg-slate-900/95 z-10">
+                                    <i class="fas fa-smile text-3xl mb-2 text-indigo-400"></i>
+                                    <p class="text-xs">កាមេរ៉ាស្កេនមុខមិនទាន់បានបើកដំណើរការ</p>
+                                    <button type="button" onclick="toggleLiveFaceScanner()" class="mt-2 px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow">បើកកាមេរ៉ាស្កេនមុខឥឡូវនេះ</button>
+                                </div>
                             </div>
-                        </div>
+                            <p id="faceCamStatusLabel" class="text-[11px] text-center ${isScannerCurrentlyRunning ? 'text-indigo-600' : 'text-slate-500'} font-medium">${isScannerCurrentlyRunning ? '🟢 កាមេរ៉ាស្កេនមុខកំពុងដំណើរការ' : '🔴 កាមេរ៉ាស្កេនមុខត្រូវបានបិទ'}</p>
+                        ` : `
+                            <!-- QR CODE CAMERA VIEWPORT -->
+                            <div class="relative bg-slate-950 rounded-2xl overflow-hidden shadow-inner flex flex-col items-center justify-center min-h-[270px]">
+                                <div id="qrReaderViewport" class="w-full h-full object-cover"></div>
+                                <div id="qrCameraClosedPlaceholder" class="${isScannerCurrentlyRunning ? 'hidden' : ''} absolute inset-0 flex flex-col items-center justify-center text-slate-400 p-4 text-center bg-slate-900/95 z-10">
+                                    <i class="fas fa-video-slash text-3xl mb-2 opacity-50"></i>
+                                    <p class="text-xs">កាមេរ៉ាមិនទាន់បានបើកដំណើរការ</p>
+                                    <button type="button" onclick="toggleLiveQrScanner()" class="mt-2 px-4 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold shadow">បើកកាមេរ៉ាឥឡូវនេះ</button>
+                                </div>
+                            </div>
 
-                        <p id="qrCamStatusLabel" class="text-[11px] text-center ${isScannerCurrentlyRunning ? 'text-emerald-600' : 'text-slate-500'} font-medium">${isScannerCurrentlyRunning ? '🟢 កាមេរ៉ាបើកស្វ័យប្រវត្តិ (ស្កេនបន្តបន្ទាប់គ្នា)' : '🔴 កាមេរ៉ាត្រូវបានបិទ'}</p>
-                        <div class="flex flex-wrap items-center justify-center gap-2">
-                            <button type="button" onclick="toggleQrTorch()" id="btnQrTorch" class="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5">
-                                <i class="fas fa-bolt"></i> <span>${qrTorchEnabled ? 'បិទភ្លើងពិល (Torch ON)' : 'ភ្លើងពិល (Torch)'}</span>
-                            </button>
-                            <div class="inline-flex items-center gap-1 bg-slate-100 border border-slate-200 rounded-xl px-2.5 py-1 text-[11px] font-bold text-slate-700">
-                                <i class="fas fa-search-plus text-primary-600"></i>
-                                <span>ពង្រីក៖</span>
-                                <select onchange="applyQrCameraZoom(this.value)" class="bg-transparent font-bold text-primary-700 outline-none cursor-pointer">
-                                    <option value="1" ${Number(qrZoomLevel)===1?'selected':''}>1.0x</option>
-                                    <option value="1.5" ${Number(qrZoomLevel)===1.5?'selected':''}>1.5x</option>
-                                    <option value="2" ${Number(qrZoomLevel)===2?'selected':''}>2.0x</option>
-                                    <option value="2.5" ${Number(qrZoomLevel)===2.5?'selected':''}>2.5x</option>
-                                </select>
+                            <p id="qrCamStatusLabel" class="text-[11px] text-center ${isScannerCurrentlyRunning ? 'text-emerald-600' : 'text-slate-500'} font-medium">${isScannerCurrentlyRunning ? '🟢 កាមេរ៉ាបើកស្វ័យប្រវត្តិ (ស្កេនបន្តបន្ទាប់គ្នា)' : '🔴 កាមេរ៉ាត្រូវបានបិទ'}</p>
+                            <div class="flex flex-wrap items-center justify-center gap-2">
+                                <button type="button" onclick="toggleQrTorch()" id="btnQrTorch" class="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5">
+                                    <i class="fas fa-bolt"></i> <span>${qrTorchEnabled ? 'បិទភ្លើងពិល (Torch ON)' : 'ភ្លើងពិល (Torch)'}</span>
+                                </button>
+                                <div class="inline-flex items-center gap-1 bg-slate-100 border border-slate-200 rounded-xl px-2.5 py-1 text-[11px] font-bold text-slate-700">
+                                    <i class="fas fa-search-plus text-primary-600"></i>
+                                    <span>ពង្រីក៖</span>
+                                    <select onchange="applyQrCameraZoom(this.value)" class="bg-transparent font-bold text-primary-700 outline-none cursor-pointer">
+                                        <option value="1" ${Number(qrZoomLevel)===1?'selected':''}>1.0x</option>
+                                        <option value="1.5" ${Number(qrZoomLevel)===1.5?'selected':''}>1.5x</option>
+                                        <option value="2" ${Number(qrZoomLevel)===2?'selected':''}>2.0x</option>
+                                        <option value="2.5" ${Number(qrZoomLevel)===2.5?'selected':''}>2.5x</option>
+                                    </select>
+                                </div>
                             </div>
-                        </div>
+                        `}
                         <div id="liveScheduleBanner" class="bg-sky-50 border border-sky-200 rounded-xl p-2.5 text-center text-xs text-sky-900 font-medium">
                             🕒 កំពុងពិនិត្យម៉ោងសិក្សាបច្ចុប្បន្ន...
                         </div>
@@ -2850,7 +3254,10 @@
                                     filteredAttendance.map(a => `
                                         <tr class="hover:bg-slate-50">
                                             <td class="py-2.5 px-3 font-mono text-[11px]">${a.time || ''}<span class="block text-[10px] text-slate-400">${a.date}</span></td>
-                                            <td class="py-2.5 px-3 font-bold text-slate-800">${a.targetName} <span class="text-primary-600 font-mono">(${a.targetId})</span></td>
+                                            <td class="py-2.5 px-3 font-bold text-slate-800">
+                                                ${a.targetName} <span class="text-primary-600 font-mono">(${a.targetId})</span>
+                                                ${a.method === 'FACE' ? `<span class="ml-1 px-1.5 py-0.5 bg-indigo-50 text-indigo-700 rounded text-[10px] font-bold">😊 FACE</span>` : `<span class="ml-1 px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-[10px] font-bold">QR</span>`}
+                                            </td>
                                             <td class="py-2.5 px-3">ថ្នាក់ ${a.room} • <span class="text-slate-500">${a.subject}</span></td>
                                             <td class="py-2.5 px-3">
                                                 <span class="px-2 py-0.5 rounded font-bold ${a.status==='មានវត្តមាន'?'bg-emerald-50 text-emerald-700':a.status==='អវត្តមាន'?'bg-red-50 text-red-600':'bg-amber-50 text-amber-700'}">${a.status}</span>
@@ -2934,16 +3341,24 @@
                     e.preventDefault();
                     const val = document.getElementById('attQrInput').value.trim();
                     if (!val) return;
-                    processAttendanceScan(val, Boolean(html5QrScanner));
+                    processAttendanceScan(val, isFaceMode ? isFaceScannerRunning : Boolean(html5QrScanner), 'QR');
                     document.getElementById('attQrInput').value = '';
                 };
             }
-            if (!isQrCameraUserDisabled && !html5QrScanner) {
-                setTimeout(() => {
-                    if (currentTab === 'attendance' && !isQrCameraUserDisabled && !html5QrScanner) {
-                        startLiveQrScanner();
-                    }
-                }, 200);
+            if (!isQrCameraUserDisabled) {
+                if (isFaceMode && !isFaceScannerRunning) {
+                    setTimeout(() => {
+                        if (currentTab === 'attendance' && attendanceScanTechMode === 'FACE' && !isQrCameraUserDisabled && !isFaceScannerRunning) {
+                            startLiveFaceScanner();
+                        }
+                    }, 200);
+                } else if (!isFaceMode && !html5QrScanner) {
+                    setTimeout(() => {
+                        if (currentTab === 'attendance' && attendanceScanTechMode === 'QR' && !isQrCameraUserDisabled && !html5QrScanner) {
+                            startLiveQrScanner();
+                        }
+                    }, 200);
+                }
             }
         }
 
@@ -2963,6 +3378,11 @@
         function switchQrScannerCamera(newFacing) {
             qrScannerFacingMode = newFacing;
             isQrCameraUserDisabled = false;
+            if (attendanceScanTechMode === 'FACE') {
+                stopLiveFaceScanner(false);
+                setTimeout(() => startLiveFaceScanner(), 250);
+                return;
+            }
             if (html5QrScanner) {
                 stopLiveQrScanner(false);
                 setTimeout(() => startLiveQrScanner(), 300);
@@ -3000,6 +3420,7 @@
         }
 
         async function startLiveQrScanner() {
+            stopLiveFaceScanner(false);
             const viewport = document.getElementById('qrReaderViewport');
             if (!viewport) return;
             if (html5QrScanner) {
@@ -3039,7 +3460,7 @@
                 if (cleanCode.toLowerCase() === lastScannedCode.toLowerCase() && (nowMs - lastScannedTimestamp) < cooldownMs) return;
                 lastScannedCode = cleanCode;
                 lastScannedTimestamp = nowMs;
-                processAttendanceScan(cleanCode, true);
+                processAttendanceScan(cleanCode, true, 'QR');
             };
 
             const cameraCandidates = [
@@ -3204,13 +3625,13 @@
             }
         }
 
-        async function processAttendanceScan(rawCode, keepCameraAlive = false) {
+        async function processAttendanceScan(rawCode, keepCameraAlive = false, scanMethod = 'QR') {
             if (!rawCode) return;
             const rawTrimmed = rawCode.trim();
             const [parsedIdPart, parsedRoomPart] = rawTrimmed.split('|').map(x => (x || '').trim());
             const code = parsedIdPart || rawTrimmed;
 
-            const allowedType = (document.getElementById('attType')?.value || attendanceScannerTargetType || 'Student');
+            const allowedType = scanMethod === 'FACE' ? 'Student' : (document.getElementById('attType')?.value || attendanceScannerTargetType || 'Student');
             const stu = (db.students || []).find(s => String(s.id).toLowerCase() === code.toLowerCase());
             const tch = (db.teachers || []).find(t => String(t.id).toLowerCase() === code.toLowerCase());
 
@@ -3248,10 +3669,24 @@
             const roomName = targetType === 'Student' ? (stu.room || '-') : (tch.homeroom || '-');
             const schedInfo = getActiveScheduleForRoom(roomName, nowObj);
 
+            // Prevent immediate duplicate scan for the same person within short cooldown window
+            const recentDuplicate = (db.attendance || []).find(a =>
+                String(a.targetId).toLowerCase() === String(targetObj.id).toLowerCase() &&
+                a.date === dateStr &&
+                a.mode === attendanceScanMode &&
+                a.subject === (schedInfo.subject || 'វត្តមានប្រចាំថ្ងៃ') &&
+                a.timestampMs && (Date.now() - Number(a.timestampMs)) < 15000
+            );
+            if (recentDuplicate) {
+                return;
+            }
+
             const rec = {
                 id: 'ATT-' + Date.now().toString().slice(-6),
                 date: dateStr,
                 time: timeStr,
+                timestampMs: Date.now(),
+                method: scanMethod === 'FACE' ? 'FACE' : 'QR',
                 mode: attendanceScanMode,
                 targetType,
                 targetId: targetObj.id,
@@ -3264,7 +3699,16 @@
             db.attendance.unshift(rec);
             saveDB();
 
-            if (keepCameraAlive && html5QrScanner) {
+            if (keepCameraAlive && isFaceScannerRunning && faceCameraStream) {
+                const activeStream = faceCameraStream;
+                renderAttendance(document.getElementById('mainContent'), true);
+                const newVideoEl = document.getElementById('faceVideoElement');
+                if (newVideoEl && activeStream) {
+                    newVideoEl.srcObject = activeStream;
+                    newVideoEl.play().catch(() => {});
+                }
+                syncFaceCameraUiState(true);
+            } else if (keepCameraAlive && html5QrScanner) {
                 const viewport = document.getElementById('qrReaderViewport');
                 const videoNode = viewport ? viewport.querySelector('video') : null;
                 const savedChildren = viewport ? Array.from(viewport.childNodes) : [];
@@ -3284,9 +3728,17 @@
 
             if (targetType === 'Student') {
                 const cls = db.classes.find(c => c.room === roomName);
+                const methodLabel = rec.method === 'FACE' ? '😊 Face Recognition' : '📷 QR Code';
+                const msg = `📋 <b>ដំណឹងវត្តមានសិស្ស (ថ្នាក់ ${roomName})</b>\n👤 សិស្ស៖ <b>${rec.targetName}</b> (${rec.targetId})\n📌 ស្ថានភាព៖ <b>${rec.status}</b> (${rec.mode})\n🔍 វិធីស្កេន៖ ${methodLabel}\n📚 មុខវិជ្ជា៖ ${rec.subject}\n🕒 ម៉ោង៖ ${rec.time} (${rec.date})`;
+
+                // 1) Send to Class Telegram Group if configured
                 if (cls && cls.tgBotToken && cls.tgChatId && cls.tgAutoNotify !== false) {
-                    const msg = `📋 <b>ដំណឹងវត្តមានសិស្ស (ថ្នាក់ ${roomName})</b>\n👤 សិស្ស៖ <b>${rec.targetName}</b> (${rec.targetId})\n📌 ស្ថានភាព៖ <b>${rec.status}</b> (${rec.mode})\n📚 មុខវិជ្ជា៖ ${rec.subject}\n🕒 ម៉ោង៖ ${rec.time} (${rec.date})`;
                     sendTelegramMessage(cls.tgBotToken, cls.tgChatId, msg);
+                }
+                // 2) Send directly to Student's personal/parent tgChatId if configured
+                const botTokenToUse = (cls && cls.tgBotToken) || db.settings.teacherTgBotToken || '';
+                if (stu && stu.tgChatId && botTokenToUse) {
+                    sendTelegramMessage(botTokenToUse, stu.tgChatId, msg);
                 }
             } else if (targetType === 'Teacher' && db.settings.teacherTgBotToken && db.settings.teacherTgChatId && db.settings.teacherTgAutoNotify !== false) {
                 const msg = `📋 <b>ដំណឹងវត្តមានគ្រូបង្រៀន</b>\n👩‍🏫 គ្រូ៖ <b>${rec.targetName}</b> (${rec.targetId})\n📌 ស្ថានភាព៖ <b>${rec.status}</b> (${rec.mode})\n🕒 ម៉ោង៖ ${rec.time} (${rec.date})`;
@@ -3334,6 +3786,9 @@
                     <div class="space-y-1">
                         <h3 class="text-xl sm:text-2xl font-bold tracking-wide text-white">${rec.targetName} (${rec.targetId})</h3>
                         <p class="text-sm text-emerald-100 font-medium">${roomSubtitle}</p>
+                        <span class="inline-block px-2.5 py-0.5 rounded-full bg-white/15 text-[11px] font-bold text-emerald-100">
+                            ${rec.method === 'FACE' ? '😊 ស្កេនតាមមុខ (Face Recognition)' : '📷 ស្កេនតាម QR Code'}
+                        </span>
                     </div>
 
                     <!-- ៤. ប្រអប់ព័ត៌មាន មុខវិជ្ជា ស្ថានភាព កាលបរិច្ឆេទ -->
@@ -3411,8 +3866,8 @@
         }
 
         function exportAttendanceCSV() {
-            const rows = [['ថ្ងៃទី', 'ម៉ោង', 'ប្រភេទ', 'អត្តលេខ', 'ឈ្មោះ', 'ថ្នាក់', 'មុខវិជ្ជា', 'ស្ថានភាព']];
-            db.attendance.forEach(a => rows.push([a.date, a.time, a.targetType, a.targetId, a.targetName, a.room, a.subject, a.status]));
+            const rows = [['ថ្ងៃទី', 'ម៉ោង', 'វិធីស្កេន', 'ប្រភេទ', 'អត្តលេខ', 'ឈ្មោះ', 'ថ្នាក់', 'មុខវិជ្ជា', 'ស្ថានភាព']];
+            db.attendance.forEach(a => rows.push([a.date, a.time, a.method || 'QR', a.targetType, a.targetId, a.targetName, a.room, a.subject, a.status]));
             exportToCSV('Attendance_Records.csv', rows);
         }
 
@@ -4498,7 +4953,7 @@
                                 <p class="text-[11px] text-amber-600 mt-1">ប្រឡង/ពិន្ទុ៖ ${(db.grades || []).length} កំណត់ត្រា</p>
                             </div>
                             <div class="p-4 bg-purple-50 rounded-2xl border border-purple-100">
-                                <p class="text-slate-600">សមតុល្យហិរញ្ញវត្ថុ</p>
+                                <p class="text-slate-600">សមតុល្យហិរញ្ញវត្ុ</p>
                                 <h4 class="text-xl font-bold text-purple-800 mt-1">${(totalInc - totalExp).toLocaleString()} ៛</h4>
                                 <p class="text-[11px] text-purple-600 mt-1">ចំណូល៖ ${totalInc.toLocaleString()} ៛</p>
                             </div>
