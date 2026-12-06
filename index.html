@@ -3,7 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#2563eb">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="ប្រព័ន្ធសាលារៀន">
     <title>ប្រព័ន្ធគ្រប់គ្រងសាលារៀន - School Management System (G1-G12)</title>
+    <!-- Dynamic PWA Manifest & Apple Touch Icon Placeholder -->
+    <link id="pwaManifestLink" rel="manifest">
+    <link id="appleTouchIconLink" rel="apple-touch-icon">
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Google Fonts: Kantumruy Pro (Khmer) & Inter (English) -->
@@ -160,6 +167,10 @@
                 <button type="submit" class="w-full bg-primary-600 hover:bg-primary-700 text-white font-semibold py-3 rounded-xl shadow-lg shadow-primary-500/30 transition transform active:scale-[0.98] flex items-center justify-center gap-2">
                     <i class="fas fa-sign-in-alt"></i> <span data-i18n="login_btn">ចូលប្រើប្រាស់ប្រព័ន្ធ</span>
                 </button>
+
+                <button type="button" id="loginInstallAppBtn" onclick="triggerPwaInstall()" class="w-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-semibold py-2.5 rounded-xl transition flex items-center justify-center gap-2 text-xs">
+                    <i class="fas fa-download"></i> <span>ដំឡើងកម្មវិធីលើឧបករណ៍ (Install App)</span>
+                </button>
             </form>
         </div>
     </div>
@@ -215,6 +226,9 @@
                 </div>
 
                 <div class="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2.5 w-full sm:w-auto">
+                    <button type="button" id="headerInstallAppBtn" onclick="triggerPwaInstall()" class="px-2.5 sm:px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-sm shrink-0" title="ដំឡើងកម្មវិធីលើទូរស័ព្ទ ឬកុំព្យូទ័រ">
+                        <i class="fas fa-download"></i> <span>ដំឡើងកម្មវិធី</span>
+                    </button>
                     <button onclick="openFirebaseConfigModal()" class="px-2.5 sm:px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-sm shrink-0" title="ភ្ជាប់ Realtime Database (school_system_data)">
                         <i class="fas fa-database"></i> <span class="hidden xs:inline sm:inline">ភ្ជាប់ DB</span><span class="xs:hidden sm:hidden">DB</span>
                     </button>
@@ -5320,6 +5334,319 @@
                 showToast(`បានលុបទិន្នន័យទាំងអស់ចេញពី ${FIREBASE_SINGLE_NODE} រួចរាល់!`, 'info');
             });
         }
+
+        // ============================================================================
+        // 14. PROGRESSIVE WEB APP (PWA - INSTALL APP & LIGHTWEIGHT SERVICE WORKER)
+        // ============================================================================
+        let deferredPwaPrompt = null;
+
+        function generatePwaAppIconDataUrl(size = 512) {
+            try {
+                const canvas = document.createElement('canvas');
+                canvas.width = size;
+                canvas.height = size;
+                const ctx = canvas.getContext('2d');
+
+                // Gradient Background
+                const grad = ctx.createLinearGradient(0, 0, size, size);
+                grad.addColorStop(0, '#1d4ed8');
+                grad.addColorStop(1, '#1e3a8a');
+                ctx.fillStyle = grad;
+
+                // Rounded Rect
+                const r = Math.round(size * 0.22);
+                ctx.beginPath();
+                ctx.moveTo(r, 0);
+                ctx.lineTo(size - r, 0);
+                ctx.quadraticCurveTo(size, 0, size, r);
+                ctx.lineTo(size, size - r);
+                ctx.quadraticCurveTo(size, size, size - r, size);
+                ctx.lineTo(r, size);
+                ctx.quadraticCurveTo(0, size, 0, size - r);
+                ctx.lineTo(0, r);
+                ctx.quadraticCurveTo(0, 0, r, 0);
+                ctx.closePath();
+                ctx.fill();
+
+                // Graduation Cap Icon Drawing
+                ctx.fillStyle = '#ffffff';
+                const cx = size / 2;
+                const cy = size * 0.44;
+                const w = size * 0.56;
+                const h = size * 0.24;
+
+                // Cap Diamond Top
+                ctx.beginPath();
+                ctx.moveTo(cx, cy - h / 2);
+                ctx.lineTo(cx + w / 2, cy);
+                ctx.lineTo(cx, cy + h / 2);
+                ctx.lineTo(cx - w / 2, cy);
+                ctx.closePath();
+                ctx.fill();
+
+                // Cap Base
+                ctx.beginPath();
+                ctx.moveTo(cx - w * 0.28, cy + h * 0.25);
+                ctx.lineTo(cx - w * 0.28, cy + h * 0.72);
+                ctx.quadraticCurveTo(cx, cy + h * 0.98, cx + w * 0.28, cy + h * 0.72);
+                ctx.lineTo(cx + w * 0.28, cy + h * 0.25);
+                ctx.lineTo(cx, cy + h * 0.48);
+                ctx.closePath();
+                ctx.fill();
+
+                // Tassel
+                ctx.strokeStyle = '#fbbf24';
+                ctx.lineWidth = Math.max(4, Math.round(size * 0.02));
+                ctx.beginPath();
+                ctx.moveTo(cx + w * 0.42, cy + h * 0.05);
+                ctx.lineTo(cx + w * 0.42, cy + h * 0.65);
+                ctx.stroke();
+
+                // Label Text
+                ctx.fillStyle = '#dbeafe';
+                ctx.font = `bold ${Math.round(size * 0.11)}px sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.fillText('SMS G1-12', cx, size * 0.84);
+
+                return canvas.toDataURL('image/png');
+            } catch (e) {
+                return '';
+            }
+        }
+
+        function isAppRunningStandalone() {
+            return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+                   (window.navigator && window.navigator.standalone === true) ||
+                   document.referrer.includes('android-app://');
+        }
+
+        function updatePwaInstallButtonsVisibility() {
+            const installed = isAppRunningStandalone();
+            const headerBtn = document.getElementById('headerInstallAppBtn');
+            const loginBtn = document.getElementById('loginInstallAppBtn');
+            if (headerBtn) {
+                if (installed) headerBtn.classList.add('hidden');
+                else headerBtn.classList.remove('hidden');
+            }
+            if (loginBtn) {
+                if (installed) loginBtn.classList.add('hidden');
+                else loginBtn.classList.remove('hidden');
+            }
+        }
+
+        function initProgressiveWebApp() {
+            updatePwaInstallButtonsVisibility();
+
+            // 1. Setup Dynamic Web App Manifest & Icons
+            const icon192 = generatePwaAppIconDataUrl(192);
+            const icon512 = generatePwaAppIconDataUrl(512);
+            const appleIconLink = document.getElementById('appleTouchIconLink');
+            if (appleIconLink && icon192) {
+                appleIconLink.href = icon192;
+            }
+
+            const startUrl = window.location.href.split('#')[0];
+            const manifestObj = {
+                name: 'ប្រព័ន្ធគ្រប់គ្រងសាលារៀន (G1-G12)',
+                short_name: 'ប្រព័ន្ធសាលារៀន',
+                description: 'ប្រព័ន្ធគ្រប់គ្រងសាលារៀន កម្រិតបឋម និងមធ្យមសិក្សា (ថ្នាក់ទី១ - ទី១២)',
+                start_url: startUrl,
+                scope: './',
+                display: 'standalone',
+                orientation: 'any',
+                background_color: '#f3f4f6',
+                theme_color: '#2563eb',
+                icons: [
+                    ...(icon192 ? [{ src: icon192, sizes: '192x192', type: 'image/png', purpose: 'any maskable' }] : []),
+                    ...(icon512 ? [{ src: icon512, sizes: '512x512', type: 'image/png', purpose: 'any maskable' }] : [])
+                ]
+            };
+
+            try {
+                const manifestBlob = new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' });
+                const manifestUrl = URL.createObjectURL(manifestBlob);
+                const manifestLink = document.getElementById('pwaManifestLink');
+                if (manifestLink) manifestLink.href = manifestUrl;
+            } catch (e) {
+                console.warn('Manifest blob setup skipped:', e);
+            }
+
+            // 2. Listen for Browser Install Prompt
+            window.addEventListener('beforeinstallprompt', (e) => {
+                e.preventDefault();
+                deferredPwaPrompt = e;
+                updatePwaInstallButtonsVisibility();
+            });
+
+            window.addEventListener('appinstalled', () => {
+                deferredPwaPrompt = null;
+                updatePwaInstallButtonsVisibility();
+                showToast('🎉 បានដំឡើងកម្មវិធីលើឧបករណ៍របស់អ្នកជោគជ័យ!', 'success');
+            });
+
+            if (window.matchMedia) {
+                try {
+                    window.matchMedia('(display-mode: standalone)').addEventListener('change', updatePwaInstallButtonsVisibility);
+                } catch (_) {}
+            }
+
+            // 3. Register Lightweight Service Worker (Static Assets Only - Never Intercepts Firebase/Telegram/Google APIs)
+            if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
+                const swCode = `
+                    const CACHE_NAME = 'sms-g1-12-static-v1';
+                    const STATIC_HOSTS = [
+                        'cdn.tailwindcss.com',
+                        'fonts.googleapis.com',
+                        'fonts.gstatic.com',
+                        'cdnjs.cloudflare.com'
+                    ];
+
+                    self.addEventListener('install', (event) => {
+                        self.skipWaiting();
+                    });
+
+                    self.addEventListener('activate', (event) => {
+                        event.waitUntil(
+                            caches.keys().then((keys) =>
+                                Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+                            ).then(() => self.clients.claim())
+                        );
+                    });
+
+                    self.addEventListener('fetch', (event) => {
+                        const req = event.request;
+                        if (req.method !== 'GET') return;
+
+                        let url;
+                        try {
+                            url = new URL(req.url);
+                        } catch (e) {
+                            return;
+                        }
+
+                        // NEVER intercept Firebase, Google APIs, Telegram Bot API, or Apps Script requests
+                        if (
+                            url.hostname.includes('firebaseio.com') ||
+                            url.hostname.includes('firebasedatabase.app') ||
+                            url.hostname.includes('googleapis.com') ||
+                            url.hostname.includes('gstatic.com/firebasejs') ||
+                            url.hostname.includes('api.telegram.org') ||
+                            url.hostname.includes('script.google.com')
+                        ) {
+                            return;
+                        }
+
+                        // Cache-first only for static CDN libraries & fonts
+                        if (STATIC_HOSTS.includes(url.hostname)) {
+                            event.respondWith(
+                                caches.match(req).then((cached) => {
+                                    if (cached) return cached;
+                                    return fetch(req).then((networkRes) => {
+                                        if (networkRes && networkRes.status === 200) {
+                                            const copy = networkRes.clone();
+                                            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+                                        }
+                                        return networkRes;
+                                    });
+                                })
+                            );
+                        }
+                    });
+                `;
+
+                try {
+                    const swBlob = new Blob([swCode], { type: 'application/javascript' });
+                    const swUrl = URL.createObjectURL(swBlob);
+                    navigator.serviceWorker.register(swUrl).catch(() => {});
+                } catch (_) {}
+            }
+        }
+
+        async function triggerPwaInstall() {
+            if (isAppRunningStandalone()) {
+                showToast('កម្មវិធីនេះត្រូវបានដំឡើង និងកំពុងដំណើរការរួចហើយ!', 'info');
+                updatePwaInstallButtonsVisibility();
+                return;
+            }
+
+            // If browser supports native beforeinstallprompt
+            if (deferredPwaPrompt) {
+                try {
+                    deferredPwaPrompt.prompt();
+                    const choiceResult = await deferredPwaPrompt.userChoice;
+                    if (choiceResult && choiceResult.outcome === 'accepted') {
+                        showToast('⏳ កំពុងដំឡើងកម្មវិធីលើឧបករណ៍...', 'success');
+                    }
+                    deferredPwaPrompt = null;
+                    updatePwaInstallButtonsVisibility();
+                    return;
+                } catch (err) {
+                    console.warn('Prompt error:', err);
+                }
+            }
+
+            // Fallback Modal Instructions (for iOS Safari / Desktop / Sandboxed Previews)
+            const ua = navigator.userAgent || '';
+            const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+            const isAndroid = /Android/i.test(ua);
+
+            openModal('ដំឡើងកម្មវិធីលើឧបករណ៍ (Install App)', `
+                <div class="space-y-4 text-xs sm:text-sm text-slate-700">
+                    <div class="flex items-center gap-3 p-3.5 bg-primary-50 border border-primary-200 rounded-2xl">
+                        <div class="w-12 h-12 rounded-2xl bg-primary-600 text-white flex items-center justify-center text-xl shrink-0 shadow-sm">
+                            <i class="fas fa-graduation-cap"></i>
+                        </div>
+                        <div>
+                            <h4 class="font-bold text-primary-900">ប្រព័ន្ធគ្រប់គ្រងសាលារៀន (G1-G12)</h4>
+                            <p class="text-xs text-primary-700">ដំឡើងដាក់លើអេក្រង់ដើម (Home Screen / Desktop) ដើម្បីបើកប្រើបានលឿនពេញអេក្រង់</p>
+                        </div>
+                    </div>
+
+                    ${isIOS ? `
+                        <div class="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5">
+                            <p class="font-bold text-slate-800 flex items-center gap-2">
+                                <i class="fab fa-apple text-lg"></i> របៀបដំឡើងលើ iPhone / iPad (Safari)៖
+                            </p>
+                            <ol class="list-decimal pl-5 space-y-1.5 text-xs leading-relaxed">
+                                <li>ចុចលើប៊ូតុង <strong>Share <i class="fas fa-share-square text-primary-600"></i></strong> នៅរបាខាងក្រោម (ឬខាងលើ) នៃ Safari។</li>
+                                <li>អូសចុះក្រោម រួចជ្រើសរើសពាក្យ <strong>«Add to Home Screen» <i class="far fa-plus-square text-slate-700"></i></strong>។</li>
+                                <li>ចុចពាក្យ <strong>«Add»</strong> នៅជ្រុងខាងស្តាំខាងលើ ជាការស្រេច!</li>
+                            </ol>
+                        </div>
+                    ` : isAndroid ? `
+                        <div class="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5">
+                            <p class="font-bold text-slate-800 flex items-center gap-2">
+                                <i class="fab fa-android text-emerald-600 text-lg"></i> របៀបដំឡើងលើទូរស័ព្ទ Android (Chrome)៖
+                            </p>
+                            <ol class="list-decimal pl-5 space-y-1.5 text-xs leading-relaxed">
+                                <li>ចុចលើសញ្ញា <strong>ចុចបី (⋮)</strong> នៅជ្រុងខាងស្តាំខាងលើនៃ Chrome។</li>
+                                <li>ជ្រើសរើស <strong>«Install app»</strong> ឬ <strong>«Add to Home screen»</strong>។</li>
+                                <li>ចុច <strong>«Install»</strong> ដើម្បីបញ្ជាក់ការដំឡើង។</li>
+                            </ol>
+                        </div>
+                    ` : `
+                        <div class="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5">
+                            <p class="font-bold text-slate-800 flex items-center gap-2">
+                                <i class="fas fa-desktop text-primary-600"></i> របៀបដំឡើងលើកុំព្យូទ័រ (Chrome / Edge) ឬទូរស័ព្ទ៖
+                            </p>
+                            <ol class="list-decimal pl-5 space-y-1.5 text-xs leading-relaxed">
+                                <li>នៅលើកុំព្យូទ័រ៖ ចុចលើរូបតំណាង <strong>Install <i class="fas fa-download text-primary-600"></i></strong> នៅខាងស្តាំប្រអប់អាសយដ្ឋាន (Address Bar) ឬចុចម៉ឺនុយ <strong>(⋮) ➔ Cast, save, and share ➔ Install page as app...</strong>។</li>
+                                <li>នៅលើ iPhone/iPad៖ ចុច <strong>Share <i class="fas fa-share-square text-primary-600"></i> ➔ Add to Home Screen</strong>។</li>
+                            </ol>
+                        </div>
+                    `}
+
+                    <div class="flex justify-end pt-1">
+                        <button type="button" onclick="closeModal()" class="px-5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-xl text-xs font-bold shadow">
+                            យល់ព្រម
+                        </button>
+                    </div>
+                </div>
+            `);
+        }
+
+        // Initialize PWA on load
+        window.addEventListener('DOMContentLoaded', initProgressiveWebApp);
     </script>
 </body>
 </html>
